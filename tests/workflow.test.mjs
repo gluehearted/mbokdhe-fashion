@@ -135,3 +135,20 @@ test('simple order and summary changes accept zero shipping while validating exp
   assert.deepEqual(parseOrderSummary({ expectedUpdatedAt: '2026-12-11T10:20:30', notes: 'Edit' }, true),
     { expectedUpdatedAt: '2026-12-11T10:20:30', notes: 'Edit' });
 });
+
+test('dashboard uses the WIB week, sums stored tagihan, and recognizes legacy ready statuses', async () => {
+  const { dashboardWeek, accumulateDashboardOrders } = (await import(pathToFileURL(join(process.env.CRM_TEST_BUILD_DIR,'dashboard.js')).href)).default;
+  const week = dashboardWeek(new Date('2026-12-13T17:02:00Z'));
+  assert.equal(week.today, '2026-12-14');
+  assert.equal(week.start, '2026-12-13T17:00:00.000Z');
+  assert.equal(week.end, '2026-12-20T17:00:00.000Z');
+  accumulateDashboardOrders(new Map(week.days.map(day => [day.date, day])), [
+    { createdAt: '2026-12-13T16:59:59Z', status: 'Siap Kirim', totalPrice: 100000 },
+    { createdAt: '2026-12-13T17:00:00', status: 'Siap_Packing', totalPrice: 62000 },
+    { createdAt: '2026-12-14T00:01:00+07:00', status: 'Cancelled', totalPrice: 56000 },
+    { createdAt: '2026-12-14 00:01:00+07', status: 'DP', totalPrice: 100000 },
+    { createdAt: '2026-12-20T17:00:00Z', status: 'Siap Kirim', totalPrice: 240000 },
+  ]);
+  assert.deepEqual(week.days[0], { date: '2026-12-14', spending: 162000, ready: 1 });
+  assert.equal(week.days.slice(1).reduce((sum, day) => sum + day.spending + day.ready, 0), 0);
+});

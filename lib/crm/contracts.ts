@@ -66,6 +66,7 @@ export function parseBatch(value: unknown): BatchPayload {
   };
 }
 
+export const READY_TO_SHIP_STATUSES = ["Siap Kirim", "Siap_Kirim", "Siap Packing", "Siap_Packing"] as const;
 export const ORDER_STATUSES = ["Menunggu", "Keep (Belum Bayar)", "Keep (Lunas)", "DP", "Siap Kirim", "Dikirim", "Dibatalkan"] as const;
 export interface OrderItem { productId: string; customPrice?: number; discount: number }
 export interface OrderPayload { customerId: string; products: OrderItem[]; shippingCost: number; courier: string; status: string; dpAmount: number; notes: string }

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/utils/supabase/server";
 import { cookies } from "next/headers";
 import { readBody } from "@/lib/crm/body";
-import { parseOrder, parseOrderSummary, object, CrmError } from "@/lib/crm/contracts";
+import { parseOrder, parseOrderSummary, object, CrmError, READY_TO_SHIP_STATUSES } from "@/lib/crm/contracts";
 import { failure, requireStaff, requestKey, rpcFailure } from "@/lib/crm/request";
 
 interface ListedProduct { price?: number; discount?: number; shop?: unknown; [key: string]: unknown }
@@ -124,12 +124,12 @@ export async function GET(request: Request) {
     let query = supabase
       .from("orders")
       .select(selectQuery, { count: "exact" })
-      .order("createdAt", { ascending: false });
+      .order("createdAt", { ascending: false }).order("id", { ascending: false });
 
     // 1. Filter Status
     const filterStatus = normalizeStatus(statusParam);
     if (filterStatus === "Siap Kirim") {
-      query = query.in("status", ["Siap Kirim", "Siap_Kirim", "Siap Packing", "Siap_Packing"]);
+      query = query.in("status", READY_TO_SHIP_STATUSES);
     } else if (filterStatus) {
       query = query.eq("status", filterStatus);
     }
