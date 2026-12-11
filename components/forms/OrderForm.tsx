@@ -1,1069 +1,245 @@
 "use client";
 
-import { useState, useEffect, useMemo, useRef } from "react";
-import Image from "next/image";
-import Link from "next/link";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import CustomerForm, { Customer, COURIER_OPTIONS } from "./CustomerForm";
-import ProductForm, { Product } from "./ProductForm";
+import CustomerForm, { type Customer } from "@/components/forms/CustomerForm";
+import { MAX_MONEY, ORDER_STATUSES } from "@/lib/crm/contracts";
 
-const AVAILABLE_COURIERS = COURIER_OPTIONS.map((c) => ({ code: c, label: c }));
+const currency = new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 });
+const fieldClass = "w-full rounded-md border border-slate-300 bg-white p-2.5 text-sm dark:border-slate-700 dark:bg-[#1c1d1f]";
+const buttonClass = "rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold disabled:opacity-50 dark:border-slate-700";
 
-interface OrderFormProps {
-  orderId?: string;
+const statusLabels: Record<(typeof ORDER_STATUSES)[number], string> = {
+  Menunggu: "Menunggu Pembayaran",
+  "Keep (Belum Bayar)": "Keep Belum Lunas",
+  "Keep (Lunas)": "Keep Lunas / Tahan Kirim",
+  DP: "DP",
+  "Siap Kirim": "Siap Kirim / Lunas",
+  Dikirim: "Dikirim",
+  Dibatalkan: "Dibatalkan",
+};
+
+interface SavedOrder {
+  customer: Customer | null;
+  status: string;
+  shippingCost: number;
+  shippingCourier: string | null;
+  merchandiseSubtotal: number | null;
+  totalPrice: number;
+  dpAmount: number;
+  notes: string | null;
+  updatedAt: string;
 }
 
-export default function OrderForm({ orderId }: OrderFormProps) {
+function validMoney(value: string) {
+  return /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) <= MAX_MONEY;
+}
+
+export default function OrderForm({ orderId, startDp }: { orderId?: string; startDp?: boolean }) {
   const router = useRouter();
-  const isEditMode = Boolean(orderId);
-
-  const [customers, setCustomers] = useState<Customer[]>([]);
-  const [availableProducts, setAvailableProducts] = useState<Product[]>([]);
-  const [loadingData, setLoadingData] = useState(true);
-
-  const [selectedCustomerId, setSelectedCustomerId] = useState<string>("");
-  const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
-  const [productSearch, setProductSearch] = useState<string>("");
-  const [individualDiscounts, setIndividualDiscounts] = useState<Record<string, string>>({});
-  const [customPrices, setCustomPrices] = useState<Record<string, string>>({});
-
-  const [selectedCourier, setSelectedCourier] = useState<string>("");
-  const [manualShippingCost, setManualShippingCost] = useState<string>("");
-  const [orderStatus, setOrderStatus] = useState<string>("Menunggu");
-  const [dpAmountInput, setDpAmountInput] = useState<string>("");
-  const [orderNotes, setOrderNotes] = useState<string>("");
-
+  const [saved, setSaved] = useState<SavedOrder | null>(null);
+  const [loading, setLoading] = useState(Boolean(orderId));
+  const [customer, setCustomer] = useState<Customer | null>(null);
+  const [results, setResults] = useState<Customer[]>([]);
+  const [search, setSearch] = useState("");
+  const [searchError, setSearchError] = useState("");
+  const [customerModal, setCustomerModal] = useState(false);
+  const [subtotal, setSubtotal] = useState("");
+  const [status, setStatus] = useState("Menunggu");
+  const [dp, setDp] = useState("");
+  const [notes, setNotes] = useState("");
+  const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [orderOutcomeUnknown, setOrderOutcomeUnknown] = useState(false);
-  const orderAttempt = useRef<{ key: string; body: string } | null>(null);
-  const orderSubmitLock = useRef(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [outcomeUnknown, setOutcomeUnknown] = useState(false);
+  const pending = useRef<{ body: string; key: string } | null>(null);
+  const submitLock = useRef(false);
 
-  // --- State Modal Tambah Pelanggan Baru & Produk Baru ---
-  const [isNewCustModalOpen, setIsNewCustModalOpen] = useState(false);
-  const [shops, setShops] = useState<{ id: string; name: string }[]>([]);
-  const [isNewProdModalOpen, setIsNewProdModalOpen] = useState(false);
-  const [zoomProduct, setZoomProduct] = useState<Product | null>(null);
-
-  // --- State Autocomplete Pencarian Pelanggan ---
-  const [customerSearchQuery, setCustomerSearchQuery] = useState("");
-  const [isCustomerDropdownOpen, setIsCustomerDropdownOpen] = useState(false);
-  const customerDropdownRef = useRef<HTMLDivElement>(null);
+  const historical = Boolean(saved && saved.merchandiseSubtotal == null);
+  const usesSnapshot = Boolean(saved && customer?.id === saved.customer?.id);
+  const courier = usesSnapshot ? saved?.shippingCourier : customer?.courier?.trim();
+  const shippingCost = usesSnapshot ? saved?.shippingCost : customer?.shippingCost;
+  const goodsTotal = historical ? Math.max(0, (saved?.totalPrice ?? 0) - (shippingCost ?? 0)) : Number(subtotal) || 0;
+  const total = historical ? saved?.totalPrice ?? 0 : goodsTotal + (shippingCost ?? 0);
+  const locked = submitting || outcomeUnknown;
+  const showCustomerPicker = !historical && (!customer || Boolean(search));
 
   useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (customerDropdownRef.current && !customerDropdownRef.current.contains(event.target as Node)) {
-        setIsCustomerDropdownOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  const filteredCustomers = useMemo(() => {
-    const q = customerSearchQuery.trim().toLowerCase();
-    if (!q) return customers.slice(0, 10);
-    return customers.filter((c) => {
-      const matchName = c.name.toLowerCase().includes(q);
-      const matchWA = c.whatsapp.includes(q);
-      const matchDom = c.domisili?.toLowerCase().includes(q) ?? false;
-      const matchId = c.id.toLowerCase().includes(q);
-      return matchName || matchWA || matchDom || matchId;
-    });
-  }, [customers, customerSearchQuery]);
-
-  useEffect(() => {
-    let isMounted = true;
-    const load = async () => {
-      setLoadingData(true);
+    if (!orderId) return;
+    const controller = new AbortController();
+    void (async () => {
       try {
-        const [custRes, prodRes, shopRes] = await Promise.all([
-          fetch("/api/customers"),
-          fetch("/api/products"),
-          fetch("/api/shops"),
-        ]);
-        const custData = await custRes.json();
-        const prodData = await prodRes.json();
-        const shopData = await shopRes.json();
-        if (!isMounted) return;
-
-        if (custData.success) {
-          setCustomers(custData.data);
-        }
-        if (shopData.success) setShops(shopData.data);
-
-        let availableProds: Product[] = [];
-        if (prodData.success) {
-          availableProds = prodData.data.filter((p: Product) => p.status === "Tersedia");
-        }
-
-        if (orderId) {
-          const orderRes = await fetch(`/api/orders/${orderId}`);
-          const orderJson = await orderRes.json();
-          if (orderJson.success && orderJson.data) {
-            const order = orderJson.data;
-
-            setSelectedCustomerId(order.customerId || "");
-            
-            let loadedStatus = order.status || "Menunggu";
-            if (loadedStatus === "Keep") {
-              if ((order.dpAmount ?? 0) >= (order.totalPrice ?? 0) && (order.totalPrice ?? 0) > 0) {
-                loadedStatus = "Keep (Lunas)";
-              } else {
-                loadedStatus = "Keep (Belum Bayar)";
-              }
-            }
-            setOrderStatus(loadedStatus);
-
-            setManualShippingCost(String(order.shippingCost ?? 0));
-            setDpAmountInput(String(order.dpAmount ?? 0));
-            setOrderNotes(order.notes || "");
-            setSelectedCourier(order.shippingCourier || "");
-
-            const orderProds: Product[] = order.products || [];
-            const mergedProdsMap = new Map<string, Product>();
-
-            availableProds.forEach((p) => mergedProdsMap.set(p.id, p));
-            orderProds.forEach((p) => {
-              if (!mergedProdsMap.has(p.id)) {
-                mergedProdsMap.set(p.id, p);
-              }
-            });
-
-            setAvailableProducts(Array.from(mergedProdsMap.values()));
-
-            const prodIds = orderProds.map((p) => p.id);
-            setSelectedProductIds(prodIds);
-
-            const customPricesObj: Record<string, string> = {};
-            const discountsObj: Record<string, string> = {};
-
-            orderProds.forEach((p) => {
-              customPricesObj[p.id] = String(p.customPrice !== undefined && p.customPrice !== null ? p.customPrice : p.price);
-              discountsObj[p.id] = String(p.discount || 0);
-            });
-
-            setCustomPrices(customPricesObj);
-            setIndividualDiscounts(discountsObj);
-          } else {
-            setErrorMessage(orderJson.error || "Pesanan tidak ditemukan.");
-          }
-        } else {
-          setAvailableProducts(availableProds);
-        }
-      } catch {
-        if (isMounted) setErrorMessage("Gagal memuat data pelanggan & produk.");
+        const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, { signal: controller.signal });
+        const result = await response.json();
+        if (!response.ok || !result.success) throw new Error(result.error || "Pesanan tidak dapat dimuat.");
+        const order: SavedOrder = result.data;
+        setSaved(order);
+        setCustomer(order.customer);
+        setSubtotal(order.merchandiseSubtotal == null ? "" : String(order.merchandiseSubtotal));
+        setStatus(startDp ? "DP" : order.status);
+        setDp(order.dpAmount ? String(order.dpAmount) : "");
+        setNotes(order.notes || "");
+      } catch (cause) {
+        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Pesanan tidak dapat dimuat.");
       } finally {
-        if (isMounted) setLoadingData(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
-    };
-    load();
-    return () => { isMounted = false; };
-  }, [orderId]);
+    })();
+    return () => controller.abort();
+  }, [orderId, startDp]);
 
-  const handleCustomerChange = (customerId: string, customList?: Customer[]) => {
-    setSelectedCustomerId(customerId);
-    const list = customList || customers;
-    const found = list.find((c) => c.id === customerId);
-    if (found) {
-      if (found.shippingCost !== undefined && found.shippingCost !== null && !isNaN(Number(found.shippingCost))) {
-        setManualShippingCost(String(found.shippingCost));
-      } else {
-        setManualShippingCost("");
+  useEffect(() => {
+    if (!showCustomerPicker || locked || loading) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        setSearchError("");
+        const params = new URLSearchParams({ search: search.trim(), page: "1", limit: "20" });
+        const response = await fetch(`/api/customers?${params}`, { signal: controller.signal });
+        const result = await response.json();
+        if (!response.ok || !result.success) throw new Error();
+        setResults(result.data);
+      } catch {
+        if (!controller.signal.aborted) setSearchError("Daftar pelanggan gagal dimuat. Coba cari kembali.");
       }
+    }, 200);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [search, showCustomerPicker, locked, loading]);
 
-      let matchedCourier = "";
-      if (found.courier) {
-        const cleanCourier = found.courier.trim().toLowerCase();
-        const exactCourier = AVAILABLE_COURIERS.find(
-          (c) => c.code.toLowerCase() === cleanCourier || c.label.toLowerCase() === cleanCourier
-        );
-        matchedCourier = exactCourier ? exactCourier.code : found.courier;
-      }
-      setSelectedCourier(matchedCourier);
-    } else {
-      setSelectedCourier("");
-      setManualShippingCost("");
-    }
-  };
+  function selectCustomer(value: Customer) {
+    setCustomer(value);
+    setSearch("");
+    setResults([]);
+  }
 
-  const selectedCustomer = useMemo(() => {
-    return customers.find((c) => c.id === selectedCustomerId) || null;
-  }, [customers, selectedCustomerId]);
-
-  const toggleProductSelect = (product: Product) => {
-    if (submitting || orderOutcomeUnknown) return;
-    if (selectedProductIds.includes(product.id)) {
-      setSelectedProductIds((prev) => prev.filter((id) => id !== product.id));
-      setIndividualDiscounts((prev) => {
-        const next = { ...prev };
-        delete next[product.id];
-        return next;
-      });
-      setCustomPrices((prev) => {
-        const next = { ...prev };
-        delete next[product.id];
-        return next;
-      });
-    } else {
-      setSelectedProductIds((prev) => [...prev, product.id]);
-      setIndividualDiscounts((prev) => ({
-        ...prev,
-        [product.id]: "",
-      }));
-      setCustomPrices((prev) => ({
-        ...prev,
-        [product.id]: String(product.price),
-      }));
-    }
-  };
-
-  const handleCustomPriceChange = (product: Product, rawValue: string) => {
-    setCustomPrices((prev) => ({
-      ...prev,
-      [product.id]: rawValue,
-    }));
-  };
-
-  const handleDiscountChange = (product: Product, rawValue: string) => {
-    setIndividualDiscounts((prev) => ({
-      ...prev,
-      [product.id]: rawValue,
-    }));
-  };
-
-  const selectedProducts = useMemo(() => {
-    return availableProducts.filter((p) => selectedProductIds.includes(p.id));
-  }, [availableProducts, selectedProductIds]);
-
-  const filteredProducts = useMemo(() => {
-    const q = productSearch.trim().toLowerCase();
-    if (!q) return availableProducts;
-    return availableProducts.filter((p) => {
-      const matchId = p.id.toLowerCase().includes(q);
-      const matchDesc = p.description?.toLowerCase().includes(q) ?? false;
-      const matchShop = p.shop?.name?.toLowerCase().includes(q) ?? false;
-      return matchId || matchDesc || matchShop;
-    });
-  }, [availableProducts, productSearch]);
-
-  const displayedProducts = useMemo(() => {
-    const selected = filteredProducts.filter((p) => selectedProductIds.includes(p.id));
-    const unselected = filteredProducts.filter((p) => !selectedProductIds.includes(p.id));
-    const pinnedSelected = productSearch.trim()
-      ? availableProducts.filter(
-          (p) =>
-            selectedProductIds.includes(p.id) &&
-            !filteredProducts.find((fp) => fp.id === p.id)
-        )
-      : [];
-    return [...pinnedSelected, ...selected, ...unselected];
-  }, [filteredProducts, selectedProductIds, availableProducts, productSearch]);
-
-  const totalBasePrice = useMemo(() => {
-    return selectedProducts.reduce((acc, p) => {
-      const rawCustom = customPrices[p.id];
-      const parsedCustom = parseInt(rawCustom, 10);
-      return acc + (isNaN(parsedCustom) ? p.price : parsedCustom);
-    }, 0);
-  }, [selectedProducts, customPrices]);
-
-  const totalDiscountAmount = useMemo(() => {
-    return selectedProducts.reduce((acc, p) => {
-      const rawDisc = individualDiscounts[p.id];
-      const parsedDisc = parseInt(rawDisc, 10);
-      return acc + (isNaN(parsedDisc) ? 0 : parsedDisc);
-    }, 0);
-  }, [selectedProducts, individualDiscounts]);
-
-  const totalBarangPrice = useMemo(() => {
-    return selectedProducts.reduce((acc, p) => {
-      const rawCustom = customPrices[p.id];
-      const parsedCustom = parseInt(rawCustom, 10);
-      const basePrice = isNaN(parsedCustom) ? p.price : parsedCustom;
-
-      const rawDisc = individualDiscounts[p.id];
-      const parsedDisc = parseInt(rawDisc, 10);
-      const discount = isNaN(parsedDisc) ? 0 : parsedDisc;
-
-      const effectivePrice = Math.max(0, basePrice - discount);
-      return acc + effectivePrice;
-    }, 0);
-  }, [selectedProducts, customPrices, individualDiscounts]);
-
-  const parsedCostNum = parseInt(manualShippingCost, 10) || 0;
-  const totalTagihan = totalBarangPrice + parsedCostNum;
-
-  const handleSubmitOrder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (orderSubmitLock.current) return;
-    setErrorMessage(null);
-
-    if (!selectedCustomerId) {
-      setErrorMessage("Silakan pilih pelanggan tujuan.");
-      return;
-    }
-
-    if (selectedProductIds.length === 0) {
-      setErrorMessage("Silakan pilih minimal 1 tas.");
-      return;
-    }
-
-    if (orderStatus === "DP") {
-      const dpVal = parseInt(dpAmountInput, 10) || 0;
-      if (dpVal <= 0) {
-        setErrorMessage("Nominal DP harus lebih dari Rp 0 jika status 'DP'.");
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submitLock.current || (orderId && !saved)) return;
+    if (!outcomeUnknown) {
+      if (!historical && (!customer || !courier || shippingCost == null || shippingCost < 0)) {
+        setError("Pilih pelanggan dengan ekspedisi dan ongkir yang lengkap.");
         return;
       }
-    }
-
-    orderSubmitLock.current = true;
-    setSubmitting(true);
-
-    try {
-      const productsPayload = selectedProducts.map((p) => {
-        const rawCustomPrice = customPrices[p.id];
-        const parsedCustomPrice = parseInt(rawCustomPrice, 10);
-        const customPriceVal = isNaN(parsedCustomPrice) ? p.price : parsedCustomPrice;
-
-        const rawDisc = individualDiscounts[p.id];
-        const parsedDisc = parseInt(rawDisc, 10);
-        const discountVal = isNaN(parsedDisc) ? 0 : parsedDisc;
-
-        return {
-          productId: p.id,
-          discount: discountVal,
-          customPrice: customPriceVal,
-        };
-      });
-
-      const endpoint = isEditMode ? `/api/orders/${orderId}` : "/api/orders";
-      const httpMethod = isEditMode ? "PATCH" : "POST";
-
-      let finalDpAmount = 0;
-      if (orderStatus === "DP") {
-        finalDpAmount = parseInt(dpAmountInput, 10) || 0;
-      } else if (
-        orderStatus === "Keep (Lunas)" ||
-        orderStatus === "Siap Kirim" ||
-        orderStatus === "Dikirim"
-      ) {
-        finalDpAmount = totalTagihan;
-      } else {
-        finalDpAmount = 0;
+      if (!historical && (!validMoney(subtotal) || total > MAX_MONEY)) {
+        setError("Masukkan total harga barang dalam rupiah bulat yang valid.");
+        return;
       }
-
-      const payload = {
-        customerId: selectedCustomerId,
-        productIds: selectedProductIds,
-        products: productsPayload,
-        shippingCost: parsedCostNum,
-        courier: selectedCourier || selectedCustomer?.courier || "JNE",
-        shippingCourier: selectedCourier || selectedCustomer?.courier || "JNE",
-        status: orderStatus,
-        dpAmount: finalDpAmount,
-        totalPrice: totalTagihan,
-        notes: orderNotes.trim() || null,
+      const unchangedLegacyDp = historical && saved?.status === "DP" && Number(dp) === saved.dpAmount;
+      if (status === "DP" && !unchangedLegacyDp && (!validMoney(dp) || Number(dp) <= 0 || Number(dp) >= total)) {
+        setError("Nominal DP harus positif dan lebih kecil dari total tagihan.");
+        return;
+      }
+      const data = {
+        mode: orderId ? "summary" : "simple",
+        ...(saved ? { expectedUpdatedAt: saved.updatedAt } : {}),
+        ...(status !== saved?.status ? { status } : {}),
+        ...(status === "DP" && !unchangedLegacyDp ? { dpAmount: Number(dp) } : {}),
+        ...(!historical ? { merchandiseSubtotal: Number(subtotal) } : {}),
+        ...(!historical && !usesSnapshot ? { customerId: customer?.id, courier, shippingCost } : {}),
+        notes,
       };
-
-      const body = JSON.stringify(payload);
-      if (!isEditMode && !orderAttempt.current) orderAttempt.current = { key: crypto.randomUUID(), body };
-      const res = await fetch(endpoint, {
-        method: httpMethod,
-        headers: { "Content-Type": "application/json", ...(!isEditMode ? { "Idempotency-Key": orderAttempt.current!.key } : {}) },
-        body: !isEditMode ? orderAttempt.current!.body : body,
+      pending.current = { body: JSON.stringify(data), key: orderId ? "" : crypto.randomUUID() };
+    }
+    const attempt = pending.current;
+    if (!attempt) return;
+    submitLock.current = true;
+    setSubmitting(true);
+    setError("");
+    try {
+      const response = await fetch(orderId ? `/api/orders/${encodeURIComponent(orderId)}` : "/api/orders", {
+        method: orderId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json", ...(!orderId ? { "Idempotency-Key": attempt.key } : {}) },
+        body: attempt.body,
       });
-
-      const result = await res.json();
-
-      if (!res.ok || !result.success) {
-        if (!isEditMode && res.status < 500 && res.status !== 401) { orderAttempt.current = null; setOrderOutcomeUnknown(false); }
-        throw new Error(result.error || `Gagal ${isEditMode ? "memperbarui" : "membuat"} pesanan.`);
+      const result = await response.json();
+      if (response.ok && result.success) {
+        router.push("/orders");
+        return;
       }
-
-      orderAttempt.current = null;
-      setOrderOutcomeUnknown(false);
-      router.push("/orders");
-    } catch (err: unknown) {
-      if (!isEditMode && orderAttempt.current) setOrderOutcomeUnknown(true);
-      const errorObj = err as Error;
-      setErrorMessage(errorObj.message || `Terjadi kesalahan sistem saat ${isEditMode ? "memperbarui" : "membuat"} pesanan.`);
+      setOutcomeUnknown(!orderId && response.status >= 500);
+      setError(result.error || "Pesanan gagal disimpan.");
+      if (response.status === 412 && customer) {
+        setSearch(customer.name);
+        setCustomer(null);
+        setResults([]);
+      }
+    } catch {
+      setOutcomeUnknown(!orderId);
+      setError(orderId ? "Hasil simpan belum pasti. Muat ulang pesanan untuk memeriksa." : "Hasil simpan belum pasti. Coba lagi dengan data yang sama.");
     } finally {
-      orderSubmitLock.current = false;
+      submitLock.current = false;
       setSubmitting(false);
     }
-  };
+  }
+
+  if (loading || (orderId && !saved)) {
+    return <div className="p-6 pl-14 md:pl-6" role="status">{loading ? "Memuat pesanan…" : error}</div>;
+  }
 
   return (
-    <div className="flex-1 flex flex-col h-screen w-full overflow-hidden bg-[#fbfbfa] dark:bg-[#0c0d0f] text-[#111111] dark:text-[#f3f3f3] font-ui transition-colors duration-200">
-
-      {/* Modal Tambah Pelanggan Baru (menggunakan CustomerForm) */}
-      {isNewCustModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4" onClick={() => setIsNewCustModalOpen(false)}>
-          <div
-            className="bg-white dark:bg-[#141517] border border-[#eaeaea] dark:border-slate-800/80 rounded-[8px] w-full max-w-md p-4 sm:p-6 space-y-4 shadow-[0_12px_40px_rgba(0,0,0,0.08)] max-h-[90vh] overflow-y-auto animate-fade-in-up font-ui"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <CustomerForm
-              isModal={true}
-              onCancel={() => setIsNewCustModalOpen(false)}
-              onSubmitSuccess={(createdCustomer) => {
-                const updatedCustomers = [createdCustomer, ...customers];
-                setCustomers(updatedCustomers);
-                handleCustomerChange(createdCustomer.id, updatedCustomers);
-                setIsNewCustModalOpen(false);
-              }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Modal Tambah Produk Baru (menggunakan ProductForm) */}
-      {isNewProdModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4">
-          <div
-            className="bg-white dark:bg-[#141517] border border-[#eaeaea] dark:border-slate-800/80 rounded-[8px] max-w-md w-full p-4 sm:p-5 space-y-4 shadow-[0_12px_40px_rgba(0,0,0,0.04)] max-h-[90vh] overflow-y-auto transition-colors font-ui animate-fade-in-up"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <ProductForm
-              isModal={true}
-              shops={shops}
-              defaultShopOrigin={isEditMode ? undefined : "b"}
-              maxItems={isEditMode ? 20 : Math.min(20, 100 - selectedProductIds.length)}
-              onCancel={() => setIsNewProdModalOpen(false)}
-              onSubmitSuccess={(createdProducts) => {
-                setAvailableProducts(prev => [...createdProducts, ...prev.filter(p => !createdProducts.some(n => n.id === p.id))]);
-                setShops(prev => {
-                  const merged = new Map(prev.map(s => [s.id, s]));
-                  createdProducts.forEach(p => { if (p.shop?.id) merged.set(p.shop.id, { id: p.shop.id, name: p.shop.name }); });
-                  return [...merged.values()];
-                });
-                if (!isEditMode) {
-                  setSelectedProductIds(prev => [...new Set([...prev, ...createdProducts.map(p => p.id)])]);
-                  setCustomPrices(prev => {
-                    const next = { ...prev };
-                    createdProducts.forEach(p => { next[p.id] ??= String(p.price); });
-                    return next;
-                  });
-                  setIndividualDiscounts(prev => {
-                    const next = { ...prev };
-                    createdProducts.forEach(p => { next[p.id] ??= "0"; });
-                    return next;
-                  });
-                }
-                setIsNewProdModalOpen(false);
-              }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Header Bar */}
-      <header className="flex justify-between items-center w-full pl-14 pr-4 md:px-6 h-16 bg-white dark:bg-[#141517] border-b border-[#eaeaea] dark:border-slate-800/80 z-30 sticky top-0 shrink-0 transition-colors">
-        <div className="flex flex-col">
-          <h1 className="text-sm font-bold text-[#111111] dark:text-[#f3f3f3] tracking-tight uppercase font-technical">
-            {isEditMode ? `Edit Pesanan #${orderId?.slice(0, 8).toUpperCase()}` : "Buat Pesanan (Checkout)"}
-          </h1>
-          <span className="text-[10px] text-[#787774] dark:text-slate-400 font-technical uppercase mt-0.5 tracking-wider">
-            {isEditMode ? "[ Edit Terminal ]" : "[ Checkout Terminal ]"}
-          </span>
-        </div>
-        <Link
-          href="/orders"
-          className="px-4 py-2 bg-[#f5f5f5] dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs rounded-[6px] border border-[#eaeaea] dark:border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer uppercase font-technical"
-        >
-          Kembali ke Data Pesanan
-        </Link>
-      </header>
-
-      {/* Main Content Scroll Container */}
-      <div className="flex-1 overflow-auto p-3.5 sm:p-6 bg-[#fbfbfa] dark:bg-[#0c0d0f] w-full pb-8 transition-colors">
-        {errorMessage && (
-          <div className="mb-6 p-3 bg-[#FDEBEC] text-[#9F2F2D] border border-[#f5c2c2] rounded-[6px] text-xs font-semibold text-center font-technical max-w-6xl mx-auto">
-            {errorMessage}
-          </div>
-        )}
-
-        {loadingData ? (
-          <div className="text-center py-12 text-slate-400 dark:text-slate-500 text-xs font-technical uppercase">[ Loading data inventaris & pelanggan... ]</div>
-        ) : (
-          <form onSubmit={handleSubmitOrder} className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6 max-w-6xl mx-auto font-ui">
-            
-            <fieldset disabled={submitting || orderOutcomeUnknown} className="contents">
-            {/* LEFT COLUMN (7 cols) */}
-            <div className="lg:col-span-7 space-y-6">
-
-              {/* Step 1: Select Customer */}
-              <div className="bg-white dark:bg-[#141517] border border-[#eaeaea] dark:border-slate-800/80 rounded-[8px] p-5 space-y-4 shadow-[0_2px_8px_rgba(0,0,0,0.01)] transition-colors">
-                <div className="flex justify-between items-center border-b border-[#eaeaea] dark:border-slate-800 pb-3">
-                  <h3 className="text-xs font-bold text-[#111111] dark:text-[#f3f3f3] uppercase font-technical">
-                    1. Pilih Pelanggan Tujuan
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => setIsNewCustModalOpen(true)}
-                    className="text-[10px] text-[#1F6C9F] dark:text-[#6cb6e4] font-bold hover:underline uppercase font-technical cursor-pointer flex items-center gap-1"
-                  >
-                    Tambah Pelanggan
-                  </button>
-                </div>
-
-                {/* Autocomplete Customer Picker */}
-                <div ref={customerDropdownRef} className="relative">
-                  {selectedCustomer ? (
-                    <div className="p-3 bg-white dark:bg-[#141517] border border-[#111111] dark:border-[#f3f3f3] rounded-[6px] flex items-center justify-between gap-3 shadow-sm">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-8 h-8 rounded-full bg-[#111111] dark:bg-[#f3f3f3] text-white dark:text-[#111111] flex items-center justify-center font-bold text-xs shrink-0 font-technical">
-                          {selectedCustomer.name.charAt(0).toUpperCase()}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-xs text-[#111111] dark:text-white truncate">
-                              {selectedCustomer.name}
-                            </span>
-                            <span className="text-[10px] font-technical text-[#787774] dark:text-slate-400 font-bold">
-                              #{selectedCustomer.id.toUpperCase()}
-                            </span>
-                          </div>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate font-technical">
-                            WA: {selectedCustomer.whatsapp || "-"} • {selectedCustomer.domisili || selectedCustomer.addressDetail || "Tanpa domisili"}
-                          </p>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedCustomerId("");
-                          setCustomerSearchQuery("");
-                          setIsCustomerDropdownOpen(true);
-                        }}
-                        className="px-2.5 py-1.5 bg-white dark:bg-[#1c1d1f] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-[4px] border border-[#eaeaea] dark:border-slate-700 text-[10px] font-bold uppercase font-technical transition-colors cursor-pointer shrink-0"
-                      >
-                        Ganti Pelanggan
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="relative">
-                      <div className="relative">
-                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 pointer-events-none">
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
-                          </svg>
-                        </span>
-                        <input
-                          type="text"
-                          value={customerSearchQuery}
-                          onFocus={() => setIsCustomerDropdownOpen(true)}
-                          onChange={(e) => {
-                            setCustomerSearchQuery(e.target.value);
-                            setIsCustomerDropdownOpen(true);
-                          }}
-                          placeholder="Ketik nama pelanggan, nomor WA, atau domisili..."
-                          className="w-full pl-9 pr-9 py-2.5 bg-white dark:bg-[#1c1d1f] text-[#111111] dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 text-xs rounded-[6px] border border-[#eaeaea] dark:border-slate-800 focus:border-[#111111] dark:focus:border-slate-500 focus:outline-none font-medium transition-colors"
-                        />
-                        {customerSearchQuery && (
-                          <button
-                            type="button"
-                            onClick={() => setCustomerSearchQuery("")}
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer"
-                          >
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M18 6 6 18M6 6l12 12"/>
-                            </svg>
-                          </button>
-                        )}
-                      </div>
-
-                      {isCustomerDropdownOpen && (
-                        <div className="absolute z-30 left-0 right-0 mt-1 bg-white dark:bg-[#141517] border border-[#eaeaea] dark:border-slate-800 rounded-[8px] shadow-[0_8px_24px_rgba(0,0,0,0.12)] max-h-64 overflow-y-auto divide-y divide-[#f1f1f1] dark:divide-slate-800/80 animate-fade-in-up">
-                          {filteredCustomers.length === 0 ? (
-                            <div className="p-4 text-center space-y-2">
-                              <p className="text-slate-400 dark:text-slate-500 text-xs font-technical uppercase">
-                                Customer tidak ditemukan
-                              </p>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setIsCustomerDropdownOpen(false);
-                                  setIsNewCustModalOpen(true);
-                                }}
-                                className="text-[10px] text-[#1F6C9F] dark:text-[#6cb6e4] font-bold hover:underline font-technical uppercase cursor-pointer"
-                              >
-                                Buat Customer Baru Sekarang
-                              </button>
-                            </div>
-                          ) : (
-                            filteredCustomers.map((c) => (
-                              <div
-                                key={c.id}
-                                onClick={() => {
-                                  handleCustomerChange(c.id);
-                                  setIsCustomerDropdownOpen(false);
-                                  setCustomerSearchQuery("");
-                                }}
-                                className="p-3 hover:bg-[#F9F9F8] dark:hover:bg-[#1c1d1f] cursor-pointer transition-colors flex items-center justify-between text-xs"
-                              >
-                                <div className="space-y-0.5 min-w-0">
-                                  <div className="flex items-center gap-2">
-                                    <span className="font-bold text-slate-900 dark:text-white truncate">
-                                      {c.name}
-                                    </span>
-                                    <span className="font-technical text-[10px] text-[#1F6C9F] dark:text-[#6cb6e4] font-semibold">
-                                      #{c.id.toUpperCase()}
-                                    </span>
-                                  </div>
-                                  <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate font-technical">
-                                    WA: {c.whatsapp || "-"} {c.domisili ? `• ${c.domisili}` : ""} {c.courier ? `• ${c.courier}` : ""}
-                                  </p>
-                                </div>
-                                <span className="text-[10px] font-technical uppercase font-bold text-slate-400 shrink-0 ml-2">
-                                  PILIH
-                                </span>
-                              </div>
-                            ))
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {selectedCustomer && (
-                  <div className="bg-[#f5f5f5] dark:bg-[#1c1d1f] p-3.5 rounded-[6px] border border-[#eaeaea] dark:border-slate-800 text-xs text-slate-700 dark:text-slate-350 space-y-1 transition-colors">
-                    <div className="flex justify-between items-center">
-                      <span className="font-bold text-[#1F6C9F]">Detail Pelanggan:</span>
-                      <span className="font-technical text-xs font-bold text-[#111111] dark:text-white">#{selectedCustomer.id.toUpperCase()}</span>
-                    </div>
-                    <p className="font-semibold text-slate-900 dark:text-white">{selectedCustomer.name} (WA: {selectedCustomer.whatsapp})</p>
-                    <p className="text-slate-500 dark:text-slate-400">{selectedCustomer.addressDetail}, {selectedCustomer.domisili || "-"}</p>
-                    <div className="pt-2 flex items-center gap-3 font-technical text-[10px] text-slate-400 uppercase tracking-tight">
-                      <span>Ekspedisi: <strong className="text-[#1F6C9F]">{selectedCustomer.courier || "JNE"}</strong></span>
-                      <span>•</span>
-                      <span>Ongkir Default: <strong className="text-slate-800 dark:text-slate-200">Rp {(selectedCustomer.shippingCost || 0).toLocaleString("id-ID")}</strong></span>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Step 2: Multi-Select Available Products & Price Adjustments */}
-              <div className="bg-white dark:bg-[#141517] border border-[#eaeaea] dark:border-slate-800/80 rounded-[8px] p-5 space-y-4 shadow-[0_2px_8px_rgba(0,0,0,0.01)] transition-colors">
-                <h3 className="text-xs font-bold text-[#111111] dark:text-[#f3f3f3] border-b border-[#eaeaea] dark:border-slate-800 pb-3 flex justify-between items-center font-technical uppercase">
-                  <span>2. Pilih Tas & Ubah Harga Barang</span>
-                  <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => { if (!isEditMode && selectedProductIds.length >= 100) { setErrorMessage("Maksimal 100 tas per pesanan. Kurangi pilihan sebelum menambahkan batch baru."); return; } setIsNewProdModalOpen(true); }}
-                      className="text-[10px] text-[#1F6C9F] dark:text-[#6cb6e4] font-bold hover:underline uppercase font-technical cursor-pointer flex items-center gap-1"
-                    >
-                      Tambah Produk Baru
-                    </button>
-                    <span className="text-[10px] text-[#1F6C9F] font-bold">
-                      {selectedProductIds.length} Tas Terpilih
-                    </span>
-                  </div>
-                </h3>
-
-                {availableProducts.length === 0 ? (
-                  <p className="text-slate-400 dark:text-slate-500 text-xs py-4 text-center font-technical uppercase">
-                    Tidak ada tas berstatus &apos;Tersedia&apos; saat ini.
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 pointer-events-none">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                          <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
-                        </svg>
-                      </span>
-                      <input
-                        type="text"
-                        value={productSearch}
-                        onChange={(e) => setProductSearch(e.target.value)}
-                        placeholder="Cari ID, deskripsi, atau nama toko..."
-                        className="w-full pl-9 pr-9 py-2 text-xs bg-[#f5f5f5] dark:bg-[#1c1d1f] border border-[#eaeaea] dark:border-slate-800 rounded-[6px] text-[#111111] dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#1F6C9F] dark:focus:border-[#6cb6e4] font-technical transition-colors"
-                      />
-                      {productSearch && (
-                        <button
-                          type="button"
-                          onClick={() => setProductSearch("")}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer"
-                        >
-                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M18 6 6 18M6 6l12 12"/>
-                          </svg>
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="flex items-center justify-between text-[10px] font-technical text-slate-400 dark:text-slate-500 uppercase tracking-wider px-0.5">
-                      <span>
-                        {productSearch.trim()
-                          ? `${filteredProducts.length} dari ${availableProducts.length} tas ditemukan`
-                          : `${availableProducts.length} tas tersedia`}
-                      </span>
-                      {selectedProductIds.length > 0 && (
-                        <span className="text-[#1F6C9F] font-bold">
-                          {selectedProductIds.length} terpilih
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-                    {displayedProducts.length === 0 ? (
-                      <div className="py-8 text-center text-slate-400 dark:text-slate-500 text-xs font-technical uppercase">
-                        Tidak ada tas yang cocok dengan pencarian.
-                      </div>
-                    ) : displayedProducts.map((p) => {
-                      const isSelected = selectedProductIds.includes(p.id);
-                      const currentPrice = customPrices[p.id] !== undefined ? customPrices[p.id] : String(p.price);
-
-                      return (
-                        <div
-                          key={p.id}
-                          onClick={() => toggleProductSelect(p)}
-                          className={`p-3.5 rounded-[6px] border cursor-pointer transition-all text-xs ${
-                            isSelected
-                              ? "bg-white dark:bg-[#141517] border-[#111111] dark:border-white text-[#111111] dark:text-white shadow-sm font-bold"
-                              : "bg-[#f5f5f5] dark:bg-[#1c1d1f] border-[#eaeaea] dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-650"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-3">
-                              <input
-                                type="checkbox"
-                                checked={isSelected}
-                                onChange={() => {}}
-                                className="accent-[#111111] dark:accent-white w-4 h-4 shrink-0 cursor-pointer"
-                              />
-
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setZoomProduct(p);
-                                }}
-                                className="w-12 h-12 rounded-[4px] bg-[#fbfbfa] dark:bg-slate-700 border border-[#eaeaea] dark:border-slate-600 overflow-hidden relative shrink-0 hover:opacity-85 transition-all shadow-sm group cursor-pointer"
-                                title="Klik untuk zoom gambar tas"
-                              >
-                                {p.photoUrl && p.photoUrl !== "/uploads/placeholder.jpg" ? (
-                                  <Image unoptimized={p.photoUrl.startsWith("/api/product-photos/")} src={p.photoUrl} alt={p.id} fill sizes="48px" className="object-cover" />
-                                ) : (
-                                  <span className="text-slate-300 dark:text-slate-400 font-bold text-[9px] uppercase font-technical">Foto</span>
-                                )}
-                                <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity text-white text-[9px] font-bold font-technical uppercase">
-                                  ZOOM
-                                </div>
-                              </button>
-
-                              <div>
-                                <div className="flex items-center gap-2">
-                                  <span className="font-bold text-[#111111] dark:text-white font-technical text-sm">#{p.id.toUpperCase()}</span>
-                                </div>
-                                <span className="text-slate-400 dark:text-slate-500 text-[10px] font-bold block uppercase tracking-wide">Harga Normal: Rp {p.price.toLocaleString("id-ID")}</span>
-                                {p.description && (
-                                  <span className="text-slate-400 dark:text-slate-400 text-[10px] font-medium block truncate max-w-xs">{p.description}</span>
-                                )}
-                              </div>
-                            </div>
-
-                            {!isSelected && (
-                              <span className="font-bold text-[#111111] dark:text-white font-technical">
-                                Rp {p.price.toLocaleString("id-ID")}
-                              </span>
-                            )}
-                          </div>
-
-                          {isSelected && (
-                            <div
-                              className="mt-3 pt-3 border-t border-[#1F6C9F]/20 dark:border-slate-800/80 space-y-3"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <div className="grid grid-cols-2 gap-3">
-                                <div className="space-y-1">
-                                  <label className="block text-[9px] font-bold text-[#1F6C9F] dark:text-[#a2d8fa] uppercase tracking-wider font-technical">
-                                    Ubah Harga Normal:
-                                  </label>
-                                  <div className="flex items-center gap-1 bg-white dark:bg-[#1c1d1f] px-2.5 py-1.5 rounded-[6px] border border-[#eaeaea] dark:border-slate-800 shadow-sm">
-                                    <span className="font-technical text-xs font-bold text-slate-400">Rp</span>
-                                    <input
-                                      type="number"
-                                      value={currentPrice}
-                                      onChange={(e) => handleCustomPriceChange(p, e.target.value)}
-                                      className="w-full text-right font-technical font-bold text-xs text-[#111111] dark:text-white focus:outline-none bg-transparent"
-                                      placeholder={String(p.price)}
-                                    />
-                                  </div>
-                                </div>
-
-                                <div className="space-y-1">
-                                  <label className="block text-[9px] font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wider font-technical">
-                                    Diskon Barang:
-                                  </label>
-                                  <div className="flex items-center gap-1 bg-white dark:bg-[#1c1d1f] px-2.5 py-1.5 rounded-[6px] border border-[#eaeaea] dark:border-slate-800 shadow-sm">
-                                    <span className="font-technical text-xs font-bold text-slate-400">Rp</span>
-                                    <input
-                                      type="number"
-                                      value={individualDiscounts[p.id] || ""}
-                                      onChange={(e) => handleDiscountChange(p, e.target.value)}
-                                      className="w-full text-right font-technical font-bold text-xs text-[#111111] dark:text-white focus:outline-none bg-transparent"
-                                      placeholder="0"
-                                    />
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div className="flex justify-between items-center text-[10px] font-technical px-1">
-                                {(parseInt(currentPrice, 10) !== p.price && !isNaN(parseInt(currentPrice, 10))) || individualDiscounts[p.id] ? (
-                                  <span className="text-[#1F6C9F] font-semibold">
-                                    Harga Dasar: Rp {p.price.toLocaleString("id-ID")}
-                                  </span>
-                                ) : <span />}
-                                
-                                <div className="flex gap-2 uppercase">
-                                  <span className="text-slate-500">Subtotal:</span>
-                                  <span className="font-bold text-[#111111] dark:text-white">
-                                    Rp {(() => {
-                                      const base = isNaN(parseInt(currentPrice, 10)) ? p.price : parseInt(currentPrice, 10);
-                                      const disc = isNaN(parseInt(individualDiscounts[p.id], 10)) ? 0 : parseInt(individualDiscounts[p.id], 10);
-                                      return Math.max(0, base - disc).toLocaleString("id-ID");
-                                    })()}
-                                  </span>
-                                </div>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Step 3: Input Ekspedisi & Nominal Ongkos Kirim */}
-              <div className="bg-white dark:bg-[#141517] border border-[#eaeaea] dark:border-slate-800/80 rounded-[8px] p-5 space-y-4 shadow-[0_2px_8px_rgba(0,0,0,0.01)] transition-colors">
-                <h3 className="text-xs font-bold text-[#111111] dark:text-[#f3f3f3] border-b border-[#eaeaea] dark:border-slate-800 pb-3 uppercase font-technical">
-                  3. Ekspedisi & Nominal Ongkos Kirim
-                </h3>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                  <div className="space-y-1.5">
-                    <label className="block text-[10px] font-bold text-[#787774] dark:text-slate-400 uppercase tracking-widest font-technical">Pilih Ekspedisi Pengiriman</label>
-                    <select
-                      value={selectedCourier}
-                      onChange={(e) => setSelectedCourier(e.target.value)}
-                      className="w-full bg-white dark:bg-[#1c1d1f] text-[#111111] dark:text-white p-2.5 rounded-[6px] border border-[#eaeaea] dark:border-slate-800 font-medium focus:border-[#111111] focus:outline-none cursor-pointer"
-                    >
-                      <option value="">-- Pilih Ekspedisi --</option>
-                      {AVAILABLE_COURIERS.map((c) => (
-                        <option key={c.code} value={c.code}>
-                          {c.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label className="block text-[10px] font-bold text-[#787774] dark:text-slate-400 uppercase tracking-widest font-technical">Nominal Ongkos Kirim (Rp)</label>
-                    <input
-                      type="number"
-                      value={manualShippingCost}
-                      onChange={(e) => setManualShippingCost(e.target.value)}
-                      placeholder="Contoh: 15000"
-                      required
-                      className="w-full bg-white dark:bg-[#1c1d1f] text-[#111111] dark:text-white p-2.5 rounded-[6px] border border-[#eaeaea] dark:border-slate-800 font-technical text-sm font-semibold focus:border-[#111111] dark:focus:border-slate-500 focus:outline-none"
-                    />
-                  </div>
-                </div>
-              </div>
-
+    <main className="mx-auto w-full max-w-3xl space-y-5 p-4 pt-14 md:p-6">
+      <h1 className="text-xl font-semibold">{orderId ? "Edit Pesanan" : "Buat Pesanan Baru"}</h1>
+      {error && <p role="alert" className="rounded-md bg-red-100 p-3 text-sm text-red-900">{error}</p>}
+      <form onSubmit={submit} className="space-y-4">
+        <fieldset disabled={locked} className="space-y-4">
+          <section className="space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-semibold">Pelanggan</h2>
+              {!historical && <button type="button" className={buttonClass} onClick={() => setCustomerModal(true)}>Tambah Pelanggan</button>}
             </div>
-
-            {/* RIGHT COLUMN (5 cols) */}
-            <div className="lg:col-span-5 space-y-6">
-
-              {/* Status, Catatan & DP */}
-              <div className="bg-white dark:bg-[#141517] border border-[#eaeaea] dark:border-slate-800/80 rounded-[8px] p-5 space-y-4 shadow-[0_2px_8px_rgba(0,0,0,0.01)] text-xs transition-colors">
-                <h3 className="text-xs font-bold text-[#111111] dark:text-[#f3f3f3] border-b border-[#eaeaea] dark:border-slate-800 pb-3 uppercase font-technical">
-                  Status Pesanan & Catatan
-                </h3>
-
-                <div className="space-y-1.5">
-                  <label className="block text-[10px] font-bold text-[#787774] dark:text-slate-400 uppercase tracking-widest font-technical">Status Pesanan</label>
-                  <select
-                    value={orderStatus}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setOrderStatus(val);
-                      if (val !== "DP") {
-                        setDpAmountInput("");
-                      }
-                    }}
-                    className="w-full bg-white dark:bg-[#1c1d1f] text-[#111111] dark:text-white p-2.5 rounded-[6px] border border-[#eaeaea] dark:border-slate-800 font-semibold focus:outline-none focus:border-[#111111] cursor-pointer"
-                  >
-                    <option value="Menunggu">Menunggu Pembayaran</option>
-                    <option value="Keep (Belum Bayar)">Keep (Belum Bayar)</option>
-                    <option value="Keep (Lunas)">Keep (Lunas - Tahan Kirim)</option>
-                    <option value="DP">DP (Sebagian)</option>
-                    <option value="Siap Kirim">Siap Kirim (Lunas)</option>
-                    <option value="Dikirim">Dikirim</option>
-                    <option value="Dibatalkan">Dibatalkan</option>
-                  </select>
-                </div>
-
-                {orderStatus === "DP" && (
-                  <div className="space-y-1.5">
-                    <label className="block text-[10px] font-bold text-[#787774] dark:text-slate-400 uppercase tracking-widest font-technical">
-                      Nominal DP / Bayar Diterima (Rp) *
-                    </label>
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      value={dpAmountInput}
-                      onChange={(e) => setDpAmountInput(e.target.value)}
-                      placeholder="Contoh: 50000"
-                      required
-                      className="w-full bg-white dark:bg-[#1c1d1f] text-[#111111] dark:text-white p-2.5 rounded-[6px] border border-[#eaeaea] dark:border-slate-800 font-technical text-sm focus:outline-none focus:border-[#111111]"
-                    />
-                  </div>
-                )}
-
-                <div className="space-y-1.5 pt-1">
-                  <label className="block text-[10px] font-bold text-[#787774] dark:text-slate-400 uppercase tracking-widest font-technical">Catatan Pesanan (Opsional)</label>
-                  <textarea
-                    rows={2}
-                    value={orderNotes}
-                    onChange={(e) => setOrderNotes(e.target.value)}
-                    placeholder="Contoh: Titip bungkus bubble wrap tebal, janjikan pelunasan besok..."
-                    className="w-full bg-white dark:bg-[#1c1d1f] text-[#111111] dark:text-white p-2.5 rounded-[6px] border border-[#eaeaea] dark:border-slate-800 font-medium focus:outline-none focus:border-[#111111]"
-                  />
-                </div>
+            {customer && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm">{customer.name} · {customer.whatsapp}{customer.domisili ? ` · ${customer.domisili}` : ""}</p>
+                {!historical && <button type="button" className={buttonClass} onClick={() => { setCustomer(null); setSearch(""); }}>Ganti pelanggan</button>}
               </div>
-
-              {/* Summary Tagihan */}
-              <div className="bg-white dark:bg-[#141517] border border-[#eaeaea] dark:border-slate-800/80 rounded-[8px] p-5 space-y-4 shadow-[0_2px_8px_rgba(0,0,0,0.01)] text-xs transition-colors">
-                <h3 className="text-xs font-bold text-[#111111] dark:text-[#f3f3f3] border-b border-[#eaeaea] dark:border-slate-800 pb-3 uppercase font-technical">
-                  Ringkasan Tagihan Order
-                </h3>
-
-                <div className="space-y-3 font-technical uppercase">
-                  {totalDiscountAmount > 0 ? (
-                    <>
-                      <div className="flex justify-between items-center text-slate-500 dark:text-slate-400">
-                        <span>Total Harga Dasar ({selectedProductIds.length} Tas):</span>
-                        <span className="text-slate-800 dark:text-slate-200 font-bold">
-                          Rp {totalBasePrice.toLocaleString("id-ID")}
-                        </span>
-                      </div>
-
-                      <div className="flex justify-between items-center text-rose-600 dark:text-rose-400 font-bold">
-                        <span>Total Diskon Barang:</span>
-                        <span>
-                          - Rp {totalDiscountAmount.toLocaleString("id-ID")}
-                        </span>
-                      </div>
-
-                      <div className="flex justify-between items-center text-[#787774] dark:text-slate-400 pt-1 border-t border-dashed border-[#eaeaea] dark:border-slate-800">
-                        <span>Subtotal Harga Barang:</span>
-                        <span className="text-slate-800 dark:text-slate-200 font-bold">
-                          Rp {totalBarangPrice.toLocaleString("id-ID")}
-                        </span>
-                      </div>
-                    </>
-                  ) : (
-                    <div className="flex justify-between items-center text-slate-500 dark:text-slate-400">
-                      <span>Total Harga Barang ({selectedProductIds.length} Tas):</span>
-                      <span className="text-slate-800 dark:text-slate-200 font-bold">
-                        Rp {totalBarangPrice.toLocaleString("id-ID")}
-                      </span>
-                    </div>
-                  )}
-
-                  <div className="flex justify-between items-center text-slate-500 dark:text-slate-400">
-                    <span>Ongkos Kirim ({selectedCourier || "Ekspedisi"}):</span>
-                    <span className="text-[#1F6C9F] font-bold">
-                      Rp {parsedCostNum.toLocaleString("id-ID")}
-                    </span>
-                  </div>
-
-                  <div className="border-t border-[#eaeaea] dark:border-slate-800/80 pt-3 flex justify-between items-center text-xs">
-                    <span className="font-bold text-[#111111] dark:text-white font-ui uppercase">Total Tagihan:</span>
-                    <span className="font-bold text-red-650 dark:text-emerald-450 text-lg">
-                      Rp {totalTagihan.toLocaleString("id-ID")}
-                    </span>
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full py-3 bg-[#111111] hover:bg-[#333333] dark:bg-[#f3f3f3] dark:hover:bg-slate-200 text-white dark:text-[#111111] font-bold rounded-[6px] shadow-sm transition-all text-xs uppercase font-technical tracking-wider cursor-pointer"
-                >
-                  {submitting ? "Memproses..." : (isEditMode ? "Simpan Perubahan Pesanan" : "Buat Pesanan")}
-                </button>
-              </div>
-
-            </div>
-
-            </fieldset>
-            {orderOutcomeUnknown && <div className="lg:col-span-12 border border-amber-300 p-4 rounded space-y-3">
-              <p>Status pesanan belum pasti. Periksa kembali dengan data yang sama agar tidak membuat order ganda.</p>
-              <button type="submit" disabled={submitting} className="rounded bg-[#111111] text-white px-4 py-2">{submitting ? "Memeriksa..." : "Periksa / Coba Lagi"}</button>
-            </div>}
-          </form>
-        )}
-      </div>
-
-      {/* Lightbox Zoom Modal Gambar Tas */}
-      {zoomProduct && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#141517] border border-[#eaeaea] dark:border-slate-800/80 rounded-[8px] max-w-xl w-full p-5 space-y-4 shadow-[0_12px_40px_rgba(0,0,0,0.04)] overflow-hidden transition-colors font-ui animate-fade-in-up">
-            <div className="flex justify-between items-center border-b border-[#eaeaea] dark:border-slate-800 pb-3">
-              <div>
-                <h3 className="text-sm font-bold text-[#111111] dark:text-[#f3f3f3] font-technical uppercase">
-                  Foto Tas #{zoomProduct.id.toUpperCase()}
-                </h3>
-                {zoomProduct.shop?.name && (
-                  <p className="text-[10px] text-slate-400 dark:text-slate-500 uppercase mt-0.5">Toko Supplier: {zoomProduct.shop.name}</p>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setZoomProduct(null)}
-                className="text-slate-500 hover:text-slate-800 dark:hover:text-white font-bold text-xs px-2.5 py-1 rounded-[6px] bg-[#f5f5f5] dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors border border-[#eaeaea] dark:border-slate-750 cursor-pointer font-technical uppercase tracking-wide"
-              >
-                Tutup
-              </button>
-            </div>
-
-            <div className="w-full h-80 bg-[#fbfbfa] dark:bg-slate-900 rounded-[6px] overflow-hidden relative border border-[#eaeaea] dark:border-slate-800/85 flex items-center justify-center">
-              {zoomProduct.photoUrl && zoomProduct.photoUrl !== "/uploads/placeholder.jpg" ? (
-                <Image unoptimized={zoomProduct.photoUrl.startsWith("/api/product-photos/")} src={zoomProduct.photoUrl} alt={zoomProduct.id} fill sizes="600px" className="object-contain" />
-              ) : (
-                <span className="text-slate-300 dark:text-slate-600 font-bold text-xs uppercase font-technical">[ Tidak ada foto tas ]</span>
-              )}
-            </div>
-
-            {zoomProduct.description && (
-              <p className="text-xs text-slate-600 dark:text-slate-400 bg-[#f5f5f5] dark:bg-[#1c1d1f] p-2.5 rounded-[6px] border border-[#eaeaea] dark:border-slate-800">
-                <strong>Deskripsi:</strong> {zoomProduct.description}
-              </p>
             )}
-
-            <div className="flex justify-between items-center pt-2 text-xs font-technical uppercase tracking-tight">
-              <span className="text-slate-500 dark:text-slate-400 font-bold">Harga: Rp {zoomProduct.price.toLocaleString("id-ID")}</span>
-              <button
-                type="button"
-                onClick={() => setZoomProduct(null)}
-                className="bg-[#111111] hover:bg-[#333333] dark:bg-[#f3f3f3] dark:hover:bg-slate-200 text-white dark:text-[#111111] font-bold px-4 py-2 rounded-[6px] transition-all text-xs cursor-pointer font-technical uppercase"
-              >
-                Kembali
-              </button>
-            </div>
+            {showCustomerPicker && (
+              <div className="space-y-2">
+                <label className="block text-sm" htmlFor="order-customer">Cari pelanggan</label>
+                <input id="order-customer" value={search} onChange={event => { setSearch(event.target.value); setResults([]); }} className={fieldClass} placeholder="Nama atau nomor WhatsApp" />
+                {searchError && <p role="status" className="text-sm">{searchError}</p>}
+                {!!results.length && <ul className="max-h-48 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800">
+                  {results.map(item => <li key={item.id}><button type="button" className="w-full p-2.5 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800" onClick={() => selectCustomer(item)}>{item.name} · {item.whatsapp}</button></li>)}
+                </ul>}
+              </div>
+            )}
+          </section>
+          <section className="grid gap-4 rounded-lg border border-slate-200 p-4 dark:border-slate-800 sm:grid-cols-2">
+            <label className="space-y-1 text-sm sm:col-span-2">Total harga barang
+              {historical ? <span className="block font-semibold">{currency.format(goodsTotal)}</span> :
+                <input required inputMode="numeric" value={subtotal} onChange={event => setSubtotal(event.target.value)} className={fieldClass} />}
+            </label>
+            <p className="text-sm">Ekspedisi <strong className="block">{courier || "—"}</strong></p>
+            <p className="text-sm">Ongkir <strong className="block">{shippingCost != null ? currency.format(shippingCost) : "—"}</strong></p>
+            <p className="text-sm sm:col-span-2">Total tagihan <strong className="block text-xl">{currency.format(total)}</strong></p>
+            <label className="space-y-1 text-sm">Status pesanan
+              <select className={fieldClass} value={status} onChange={event => setStatus(event.target.value)}>
+                {!ORDER_STATUSES.some(value => value === status) && <option value={status}>{status}</option>}
+                {ORDER_STATUSES.map(value => <option key={value} value={value}>{statusLabels[value]}</option>)}
+              </select>
+            </label>
+            {status === "DP" && <label className="space-y-1 text-sm">Nominal DP
+              <input required inputMode="numeric" className={fieldClass} value={dp} onChange={event => setDp(event.target.value)} />
+              <span className="block">Sisa tagihan {currency.format(Math.max(0, total - (Number(dp) || 0)))}</span>
+            </label>}
+            <label className="space-y-1 text-sm sm:col-span-2">Catatan pesanan
+              <textarea className={fieldClass} rows={3} maxLength={2000} value={notes} onChange={event => setNotes(event.target.value)} />
+            </label>
+          </section>
+        </fieldset>
+        <div className="flex justify-end gap-2">
+          <button type="button" className={buttonClass} disabled={submitting} onClick={() => router.push("/orders")}>{outcomeUnknown ? "Lihat Daftar Pesanan" : "Kembali"}</button>
+          <button type="submit" disabled={submitting} className="rounded-md bg-[#111111] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50 dark:bg-white dark:text-black">
+            {submitting ? "Menyimpan…" : outcomeUnknown ? "Coba Lagi" : "Simpan Pesanan"}
+          </button>
+        </div>
+      </form>
+      {customerModal && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="Tambah Pelanggan">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg bg-white p-4 dark:bg-[#141517]">
+            <CustomerForm showExtendedFields onCancel={() => setCustomerModal(false)} onSubmitSuccess={value => { selectCustomer(value); setCustomerModal(false); }} />
           </div>
         </div>
       )}
-    </div>
+    </main>
   );
 }

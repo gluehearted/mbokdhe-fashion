@@ -40,12 +40,9 @@ export function Sidebar() {
 
   const navItems = [
     { label: "Dashboard", path: "/dashboard", icon: "dashboard" },
-    { label: "Products", path: "/products", icon: "inventory_2" },
-    { label: "Kelola Toko", path: "/shops", icon: "store" },
     { label: "Customers", path: "/customers", icon: "group" },
     { label: "Orders", path: "/orders", icon: "shopping_cart" },
     { label: "Perlu Dikirim", path: "/ready-to-ship", icon: "local_shipping" },
-    { label: "Laporan Keuntungan", path: "/pembekuan", icon: "payments" },
   ];
 
   const handleLogout = async () => {
