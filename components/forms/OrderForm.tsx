@@ -47,6 +47,11 @@ export default function OrderForm({ orderId, startDp }: { orderId?: string; star
   const [results, setResults] = useState<Customer[]>([]);
   const [search, setSearch] = useState("");
   const [searchError, setSearchError] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchPending, setSearchPending] = useState(false);
+  const searchBox = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchResults = useRef<HTMLDivElement>(null);
   const [customerModal, setCustomerModal] = useState(false);
   const [subtotal, setSubtotal] = useState("");
   const [status, setStatus] = useState("Menunggu");
@@ -65,7 +70,7 @@ export default function OrderForm({ orderId, startDp }: { orderId?: string; star
   const goodsTotal = historical ? Math.max(0, (saved?.totalPrice ?? 0) - (shippingCost ?? 0)) : Number(subtotal) || 0;
   const total = historical ? saved?.totalPrice ?? 0 : goodsTotal + (shippingCost ?? 0);
   const locked = submitting || outcomeUnknown;
-  const showCustomerPicker = !historical && (!customer || Boolean(search));
+  const showCustomerPicker = !historical && !customer;
 
   useEffect(() => {
     if (!orderId) return;
@@ -92,27 +97,54 @@ export default function OrderForm({ orderId, startDp }: { orderId?: string; star
   }, [orderId, startDp]);
 
   useEffect(() => {
-    if (!showCustomerPicker || locked || loading) return;
+    if (!showCustomerPicker || !searchOpen || locked || loading) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        setSearchError("");
-        const params = new URLSearchParams({ search: search.trim(), page: "1", limit: "20" });
+        const params = new URLSearchParams({ search: search.trim(), page: "1", limit: search.trim() ? "20" : "10" });
         const response = await fetch(`/api/customers?${params}`, { signal: controller.signal });
         const result = await response.json();
+        if (controller.signal.aborted) return;
         if (!response.ok || !result.success) throw new Error();
         setResults(result.data);
       } catch {
         if (!controller.signal.aborted) setSearchError("Daftar pelanggan gagal dimuat. Coba cari kembali.");
+      } finally {
+        if (!controller.signal.aborted) setSearchPending(false);
       }
-    }, 200);
+    }, search.trim() ? 200 : 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [search, showCustomerPicker, locked, loading]);
+  }, [search, showCustomerPicker, searchOpen, locked, loading]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    function closeOutside(event: PointerEvent) {
+      if (!searchBox.current?.contains(event.target as Node)) setSearchOpen(false);
+    }
+    document.addEventListener("pointerdown", closeOutside);
+    return () => document.removeEventListener("pointerdown", closeOutside);
+  }, [searchOpen]);
+
+  function openSearch() {
+    if (searchOpen) return;
+    setSearchError("");
+    setSearchPending(true);
+    setSearchOpen(true);
+  }
+
+  function updateSearch(value: string) {
+    setSearchError("");
+    setSearchPending(true);
+    setResults([]);
+    setSearch(value);
+    setSearchOpen(true);
+  }
 
   function selectCustomer(value: Customer) {
     setCustomer(value);
     setSearch("");
     setResults([]);
+    setSearchOpen(false);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -162,9 +194,8 @@ export default function OrderForm({ orderId, startDp }: { orderId?: string; star
       setOutcomeUnknown(!orderId && response.status >= 500);
       setError(result.error || "Pesanan gagal disimpan.");
       if (response.status === 412 && customer) {
-        setSearch(customer.name);
+        updateSearch(customer.name);
         setCustomer(null);
-        setResults([]);
       }
     } catch {
       setOutcomeUnknown(!orderId);
@@ -198,25 +229,80 @@ export default function OrderForm({ orderId, startDp }: { orderId?: string; star
                         {!historical && <button type="button" className="text-xs font-bold normal-case text-[#1f6c9f] hover:underline focus-visible:outline-2 dark:text-sky-300" onClick={() => setCustomerModal(true)}>Tambah Pelanggan</button>}
                       </div>
                       {customer && (
-                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[#eaeaea] bg-[#f5f5f5] p-3 dark:border-slate-800 dark:bg-[#1c1d1f]">
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[#111111] bg-white p-3 shadow-sm dark:border-slate-400 dark:bg-[#141517]">
                           <div className="flex min-w-0 items-center gap-3">
                             <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-full bg-[#111111] text-xs font-bold text-white dark:bg-white dark:text-black">{customer.name.slice(0, 1).toUpperCase()}</span>
                             <div className="min-w-0">
-                              <p className="text-sm font-semibold">{customer.name}</p>
-                              <p className="text-xs text-slate-600 dark:text-slate-300">{customer.whatsapp || "—"}{customer.domisili ? ` · ${customer.domisili}` : ""}</p>
+                              <p className="flex flex-wrap items-baseline gap-x-2 text-xs font-bold"><span>{customer.name}</span><span className="break-all text-[10px] text-slate-500 font-technical dark:text-slate-400">#{customer.id.toUpperCase()}</span></p>
+                              <p className="mt-0.5 text-[10px] text-slate-600 font-technical dark:text-slate-300">WA: {customer.whatsapp || "—"}{customer.domisili ? ` · ${customer.domisili}` : ""}</p>
                             </div>
                           </div>
-                          {!historical && <button type="button" className={buttonClass} onClick={() => { setCustomer(null); setSearch(""); }}>Ganti Pelanggan</button>}
+                          {!historical && <button type="button" className={buttonClass} onClick={() => { setCustomer(null); updateSearch(""); }}>Ganti Pelanggan</button>}
                         </div>
                       )}
                       {showCustomerPicker && (
-                        <div className="space-y-2">
-                          <label className="block text-sm" htmlFor="order-customer">Cari pelanggan</label>
-                          <input id="order-customer" value={search} onChange={event => { setSearch(event.target.value); setResults([]); }} className={fieldClass} placeholder="Nama atau nomor WhatsApp" />
-                          {searchError && <p role="status" className="text-sm">{searchError}</p>}
-                          {!!results.length && <ul className="max-h-48 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800">
-                            {results.map(item => <li key={item.id}><button type="button" className="w-full p-2.5 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800" onClick={() => selectCustomer(item)}>{item.name} · {item.whatsapp}</button></li>)}
-                          </ul>}
+                        <div
+                          ref={searchBox}
+                          className="relative"
+                          onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setSearchOpen(false); }}
+                          onKeyDown={event => {
+                            if (event.key === "Escape") {
+                              searchInput.current?.focus();
+                              setSearchOpen(false);
+                              event.preventDefault();
+                            }
+                          }}
+                        >
+                          <label className="sr-only" htmlFor="order-customer">Cari pelanggan</label>
+                          <div className="relative">
+                            <span aria-hidden="true" className="material-symbols-outlined pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-base text-slate-500">search</span>
+                            <input
+                              ref={searchInput}
+                              id="order-customer"
+                              value={search}
+                              autoComplete="off"
+                              onFocus={openSearch}
+                              onClick={openSearch}
+                              onChange={event => updateSearch(event.target.value)}
+                              onKeyDown={event => {
+                                if (event.key === "Enter") event.preventDefault();
+                                if (event.key === "ArrowDown") {
+                                  event.preventDefault();
+                                  if (!searchOpen) openSearch();
+                                  else searchResults.current?.querySelector("button")?.focus();
+                                }
+                              }}
+                              className={`${fieldClass} py-2.5 pr-9 pl-9 text-xs`}
+                              placeholder="Ketik nama pelanggan, nomor WA, atau domisili..."
+                            />
+                            {search && <button type="button" aria-label="Hapus pencarian" className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" onClick={() => { searchInput.current?.focus(); updateSearch(""); }}>
+                              <span aria-hidden="true" className="material-symbols-outlined text-base">close</span>
+                            </button>}
+                          </div>
+                          {searchOpen && (
+                            <div ref={searchResults} className="absolute inset-x-0 z-30 mt-1 max-h-64 overflow-auto rounded-[8px] border border-[#eaeaea] bg-white shadow-[0_8px_24px_rgba(0,0,0,0.12)] dark:border-slate-800 dark:bg-[#141517]">
+                              {searchPending ? <p role="status" className="p-3 text-xs text-slate-500 dark:text-slate-400">Mencari pelanggan…</p> :
+                                searchError ? <p role="status" className="p-3 text-xs text-slate-500 dark:text-slate-400">{searchError}</p> :
+                                  !results.length ? (
+                                    <div className="space-y-2 p-4 text-center text-xs">
+                                      <p>Pelanggan tidak ditemukan.</p>
+                                      <button type="button" className="font-semibold text-[#1f6c9f] hover:underline dark:text-sky-300" onClick={() => { setSearchOpen(false); setCustomerModal(true); }}>Tambah Pelanggan Baru</button>
+                                    </div>
+                                  ) : (
+                                    <ul className="divide-y divide-[#f1f1f1] dark:divide-slate-800">
+                                      {results.map(item => <li key={item.id}>
+                                        <button type="button" className="flex w-full items-center justify-between gap-2 p-3 text-left text-xs hover:bg-[#f9f9f8] focus-visible:bg-[#e1f3fe] dark:hover:bg-[#1c1d1f] dark:focus-visible:bg-slate-800" onClick={() => selectCustomer(item)}>
+                                          <span className="min-w-0">
+                                            <span className="flex flex-wrap gap-x-2 font-bold"><span>{item.name}</span><span className="break-all text-[10px] text-[#1f6c9f] font-technical dark:text-sky-300">#{item.id.toUpperCase()}</span></span>
+                                            <span className="mt-0.5 block text-[10px] text-slate-600 font-technical dark:text-slate-300">WA: {item.whatsapp || "—"}{item.domisili ? ` · ${item.domisili}` : ""}{item.courier ? ` · ${item.courier}` : ""}</span>
+                                          </span>
+                                          <span aria-hidden="true" className="shrink-0 text-[10px] font-bold uppercase text-slate-500 font-technical dark:text-slate-400">Pilih</span>
+                                        </button>
+                                      </li>)}
+                                    </ul>
+                                  )}
+                            </div>
+                          )}
                         </div>
                       )}
                     </section>
@@ -229,15 +315,18 @@ export default function OrderForm({ orderId, startDp }: { orderId?: string; star
                           <input required inputMode="numeric" value={subtotal} onChange={event => setSubtotal(event.target.value)} className={fieldClass} />}
                       </label>
                     </section>
-                  </div>
-
-                  <div className="min-w-0 space-y-4 lg:col-span-5">
                     <section className={cardClass}>
-                      <h2 className={titleClass}>Pengiriman &amp; Status</h2>
+                      <h2 className={titleClass}>Ekspedisi &amp; Ongkos Kirim</h2>
                       <dl className="grid grid-cols-2 gap-3 rounded-[6px] bg-[#f5f5f5] p-3 text-sm dark:bg-[#1c1d1f]">
                         <div className="min-w-0"><dt className="text-xs text-slate-600 dark:text-slate-300">Ekspedisi</dt><dd className="mt-1 font-semibold wrap-break-word">{courier || "—"}</dd></div>
                         <div className="min-w-0"><dt className="text-xs text-slate-600 dark:text-slate-300">Ongkir</dt><dd className="mt-1 font-semibold">{shippingCost != null ? currency.format(shippingCost) : "—"}</dd></div>
                       </dl>
+                    </section>
+                  </div>
+
+                  <div className="min-w-0 space-y-4 lg:col-span-5">
+                    <section className={cardClass}>
+                      <h2 className={titleClass}>Status Pesanan &amp; Catatan</h2>
                       <label className="block space-y-1 text-sm">Status pesanan
                         <select className={fieldClass} value={status} onChange={event => setStatus(event.target.value)}>
                           {!ORDER_STATUSES.some(value => value === status) && <option value={status}>{status}</option>}
