@@ -260,3 +260,42 @@ test('simple orders snapshot shipping, preserve payment and ship historical orde
   await edit(free.id,{ship:true});
   assert.equal((await read(free.id)).status,'Dikirim');
 });
+
+test('edit amounts keeps legacy products and tracking, with atomic subtotal, shipping and DP updates', async () => {
+  const update = (id, input, actor = STAFF) => rpc('crm_update_order_summary', [quote(id), json(input)], actor);
+  const read = async id => JSON.parse(await sql(`select row_to_json(o) from public.orders o where id=${quote(id)}`));
+  const [bag] = await commit(await prepare(payload(1)));
+  const old = await createOrder(order([bag.id], { status: 'DP', dpAmount: 20000 }));
+  await sql(`update public.orders set "trackingNo"='HISTORICAL-TRACK' where id=${quote(old.id)}`);
+  const original = await read(old.id);
+
+  await update(old.id, { expectedUpdatedAt: original.updatedAt, notes: 'Note-only edit' });
+  const noteOnly = await read(old.id);
+  assert.equal(noteOnly.merchandiseSubtotal, null);
+  assert.equal(noteOnly.totalPrice, original.totalPrice);
+
+  const amounts = { expectedUpdatedAt: noteOnly.updatedAt, merchandiseSubtotal: 72500, shippingCostOverride: 0, dpAmount: 25000 };
+  await assert.rejects(update(old.id, amounts, OUTSIDER), /permission denied|insufficient_privilege/);
+  await update(old.id, amounts);
+  const edited = await read(old.id);
+  assert.deepEqual([edited.merchandiseSubtotal, edited.shippingCost, edited.totalPrice, edited.dpAmount, edited.trackingNo, edited.status],
+    [72500, 0, 72500, 25000, 'HISTORICAL-TRACK', 'DP']);
+  const originalItem = await sql(`select json_build_object('orderId',"orderId",'price',price) from public.products where id=${quote(bag.id)}`);
+  assert.deepEqual(JSON.parse(originalItem), { orderId: old.id, price: bag.price });
+  await assert.rejects(update(old.id, amounts), /telah diperbarui/);
+  await assert.rejects(update(old.id, { expectedUpdatedAt: edited.updatedAt, merchandiseSubtotal: 20000 }), /DP harus/);
+  assert.deepEqual(await read(old.id), edited);
+
+  const customerId = `edited-${randomUUID()}`;
+  await sql(`insert into public.customers(id,name,whatsapp,"addressDetail",courier,"shippingCost")
+    values(${quote(customerId)},'Synthetic Customer','000','Synthetic Address','JNE',12000)`);
+  const simple = await rpc('crm_create_simple_order', [quote(randomUUID()), json({
+    customerId, courier: 'JNE', shippingCost: 12000, merchandiseSubtotal: 150000, status: 'Siap Kirim', dpAmount: 0,
+  })]);
+  const paid = await read(simple.id);
+  await update(simple.id, { expectedUpdatedAt: paid.updatedAt, merchandiseSubtotal: 159000, shippingCostOverride: 15000 });
+  const paidUpdated = await read(simple.id);
+  assert.deepEqual([paidUpdated.totalPrice, paidUpdated.dpAmount, paidUpdated.shippingCost, paidUpdated.shippingCourier],
+    [174000, 174000, 15000, 'JNE']);
+  assert.equal(await sql(`select "shippingCost" from public.customers where id=${quote(customerId)}`), '12000');
+});

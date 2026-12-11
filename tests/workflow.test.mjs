@@ -166,3 +166,12 @@ test('WhatsApp draft targets the normalized recipient with quantity, merchandise
   assert.equal(whatsappOrderLabel('', 3, 150000, 12000), null);
   assert.equal(whatsappOrderLabel('+6281200000000', 0, 150000, 12000), null);
 });
+
+test('edit ongkir is separate from the customer default and a corrected subtotal drives customer spending', async () => {
+  const update = parseOrderSummary({ expectedUpdatedAt: '2026-12-11T10:20:30', merchandiseSubtotal: 72500, shippingCostOverride: 0 }, true);
+  assert.deepEqual(update, { expectedUpdatedAt: '2026-12-11T10:20:30', merchandiseSubtotal: 72500, shippingCostOverride: 0 });
+  assert.throws(() => parseOrderSummary({ expectedUpdatedAt: '2026-12-11T10:20:30', shippingCostOverride: -1 }, true), /Ongkir/);
+  const { customerStatistics } = (await import(pathToFileURL(join(process.env.CRM_TEST_BUILD_DIR,'customer-statistics.js')).href)).default;
+  assert.deepEqual(customerStatistics([{ status: 'Dikirim', totalPrice: 72500, merchandiseSubtotal: 72500, shippingCost: 0, products: [{ price: 50000 }] }]),
+    { totalTransactions: 1, totalSpending: 72500 });
+});

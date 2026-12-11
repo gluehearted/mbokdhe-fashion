@@ -49,7 +49,7 @@ export async function GET(request: Request) {
 
     let query = supabase
       .from("customers")
-      .select("*, orders(id, status, totalPrice, shippingCost, createdAt, products(price, discount))", { count: "exact" })
+      .select("*, orders(id, status, totalPrice, shippingCost, merchandiseSubtotal, createdAt, products(price, discount))", { count: "exact" })
       .order("createdAt", { ascending: false });
 
     if (search && search.trim() !== "") {

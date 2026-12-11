@@ -109,6 +109,7 @@ export function parseOrderSummary(value: unknown, editing = false) {
     ...(!editing || body.dpAmount !== undefined ? { dpAmount: money(body.dpAmount ?? 0, "DP") } : {}),
     ...(!editing || body.merchandiseSubtotal !== undefined
       ? { merchandiseSubtotal: money(body.merchandiseSubtotal, "Total harga barang") } : {}),
+    ...(editing && body.shippingCostOverride !== undefined ? { shippingCostOverride: money(body.shippingCostOverride, "Ongkir") } : {}),
     ...(!editing || body.customerId !== undefined ? {
       customerId: text(body.customerId, 200, "Pelanggan", true),
       courier: text(body.courier, 80, "Ekspedisi", true),

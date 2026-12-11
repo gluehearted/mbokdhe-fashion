@@ -29,6 +29,7 @@ interface SavedOrder {
   shippingCost: number;
   shippingCourier: string | null;
   merchandiseSubtotal: number | null;
+  products?: { id: string }[];
   totalPrice: number;
   dpAmount: number;
   notes: string | null;
@@ -54,6 +55,7 @@ export default function OrderForm({ orderId, startDp }: { orderId?: string; star
   const searchResults = useRef<HTMLDivElement>(null);
   const [customerModal, setCustomerModal] = useState(false);
   const [subtotal, setSubtotal] = useState("");
+  const [shippingOverride, setShippingOverride] = useState<string | null>(null);
   const [status, setStatus] = useState("Menunggu");
   const [dp, setDp] = useState("");
   const [notes, setNotes] = useState("");
@@ -63,12 +65,13 @@ export default function OrderForm({ orderId, startDp }: { orderId?: string; star
   const pending = useRef<{ body: string; key: string } | null>(null);
   const submitLock = useRef(false);
 
-  const historical = Boolean(saved && saved.merchandiseSubtotal == null);
+  const historical = Boolean(saved && (saved.merchandiseSubtotal == null || saved.products?.length));
   const usesSnapshot = Boolean(saved && customer?.id === saved.customer?.id);
   const courier = usesSnapshot ? saved?.shippingCourier : customer?.courier?.trim();
-  const shippingCost = usesSnapshot ? saved?.shippingCost : customer?.shippingCost;
-  const goodsTotal = historical ? Math.max(0, (saved?.totalPrice ?? 0) - (shippingCost ?? 0)) : Number(subtotal) || 0;
-  const total = historical ? saved?.totalPrice ?? 0 : goodsTotal + (shippingCost ?? 0);
+  const defaultShipping = usesSnapshot ? saved?.shippingCost : customer?.shippingCost;
+  const shippingCost = shippingOverride == null || !validMoney(shippingOverride) ? defaultShipping : Number(shippingOverride);
+  const goodsTotal = Number(subtotal) || 0;
+  const total = goodsTotal + (shippingCost ?? 0);
   const locked = submitting || outcomeUnknown;
   const showCustomerPicker = !historical && !customer;
 
@@ -83,7 +86,8 @@ export default function OrderForm({ orderId, startDp }: { orderId?: string; star
         const order: SavedOrder = result.data;
         setSaved(order);
         setCustomer(order.customer);
-        setSubtotal(order.merchandiseSubtotal == null ? "" : String(order.merchandiseSubtotal));
+        setSubtotal(String(order.merchandiseSubtotal ?? Math.max(0, order.totalPrice - (order.shippingCost ?? 0))));
+        setShippingOverride(null);
         setStatus(startDp ? "DP" : order.status);
         setDp(order.dpAmount ? String(order.dpAmount) : "");
         setNotes(order.notes || "");
@@ -142,6 +146,7 @@ export default function OrderForm({ orderId, startDp }: { orderId?: string; star
 
   function selectCustomer(value: Customer) {
     setCustomer(value);
+    setShippingOverride(null);
     setSearch("");
     setResults([]);
     setSearchOpen(false);
@@ -151,15 +156,21 @@ export default function OrderForm({ orderId, startDp }: { orderId?: string; star
     event.preventDefault();
     if (submitLock.current || (orderId && !saved)) return;
     if (!outcomeUnknown) {
-      if (!historical && (!customer || !courier || shippingCost == null || shippingCost < 0)) {
+      if (!historical && (!saved || !usesSnapshot) && (!customer || !courier || defaultShipping == null || defaultShipping < 0)) {
         setError("Pilih pelanggan dengan ekspedisi dan ongkir yang lengkap.");
         return;
       }
-      if (!historical && (!validMoney(subtotal) || total > MAX_MONEY)) {
+      if (!validMoney(subtotal) || total > MAX_MONEY) {
         setError("Masukkan total harga barang dalam rupiah bulat yang valid.");
         return;
       }
-      const unchangedLegacyDp = historical && saved?.status === "DP" && Number(dp) === saved.dpAmount;
+      if (shippingOverride != null && !validMoney(shippingOverride)) {
+        setError("Masukkan ongkir dalam rupiah bulat yang valid.");
+        return;
+      }
+      const subtotalBefore = saved?.merchandiseSubtotal ?? Math.max(0, (saved?.totalPrice ?? 0) - (saved?.shippingCost ?? 0));
+      const shippingChanged = shippingOverride != null && Number(shippingOverride) !== defaultShipping;
+      const unchangedLegacyDp = historical && saved?.status === "DP" && total === saved.totalPrice && Number(dp) === saved.dpAmount;
       if (status === "DP" && !unchangedLegacyDp && (!validMoney(dp) || Number(dp) <= 0 || Number(dp) >= total)) {
         setError("Nominal DP harus positif dan lebih kecil dari total tagihan.");
         return;
@@ -169,8 +180,9 @@ export default function OrderForm({ orderId, startDp }: { orderId?: string; star
         ...(saved ? { expectedUpdatedAt: saved.updatedAt } : {}),
         ...(status !== saved?.status ? { status } : {}),
         ...(status === "DP" && !unchangedLegacyDp ? { dpAmount: Number(dp) } : {}),
-        ...(!historical ? { merchandiseSubtotal: Number(subtotal) } : {}),
-        ...(!historical && !usesSnapshot ? { customerId: customer?.id, courier, shippingCost } : {}),
+        ...(!saved || goodsTotal !== subtotalBefore || shippingChanged ? { merchandiseSubtotal: goodsTotal } : {}),
+        ...(shippingChanged ? { shippingCostOverride: Number(shippingOverride) } : {}),
+        ...(!historical && !usesSnapshot ? { customerId: customer?.id, courier, shippingCost: defaultShipping } : {}),
         notes,
       };
       pending.current = { body: JSON.stringify(data), key: orderId ? "" : crypto.randomUUID() };
@@ -311,15 +323,21 @@ export default function OrderForm({ orderId, startDp }: { orderId?: string; star
                       <h2 className={titleClass}>Nilai Pesanan</h2>
                       <label className="block space-y-1 text-sm">
                         <span>Total harga barang</span>
-                        {historical ? <span className="block font-semibold">{currency.format(goodsTotal)}</span> :
-                          <input required inputMode="numeric" value={subtotal} onChange={event => setSubtotal(event.target.value)} className={fieldClass} />}
+                        <input required inputMode="numeric" value={subtotal} onChange={event => setSubtotal(event.target.value)} className={fieldClass} />
                       </label>
                     </section>
                     <section className={cardClass}>
                       <h2 className={titleClass}>Ekspedisi &amp; Ongkos Kirim</h2>
                       <dl className="grid grid-cols-2 gap-3 rounded-[6px] bg-[#f5f5f5] p-3 text-sm dark:bg-[#1c1d1f]">
                         <div className="min-w-0"><dt className="text-xs text-slate-600 dark:text-slate-300">Ekspedisi</dt><dd className="mt-1 font-semibold wrap-break-word">{courier || "—"}</dd></div>
-                        <div className="min-w-0"><dt className="text-xs text-slate-600 dark:text-slate-300">Ongkir</dt><dd className="mt-1 font-semibold">{shippingCost != null ? currency.format(shippingCost) : "—"}</dd></div>
+                        <div className="min-w-0">
+                          <dt className="text-xs text-slate-600 dark:text-slate-300">{orderId ? <label htmlFor="order-shipping-cost">Ongkir</label> : "Ongkir"}</dt>
+                          <dd className="mt-1 font-semibold">{orderId ? (
+                            <input id="order-shipping-cost" required={defaultShipping != null} inputMode="numeric" className={fieldClass}
+                              value={shippingOverride ?? (defaultShipping == null ? "" : String(defaultShipping))}
+                              onChange={event => setShippingOverride(event.target.value)} />
+                          ) : shippingCost != null ? currency.format(shippingCost) : "—"}</dd>
+                        </div>
                       </dl>
                     </section>
                   </div>

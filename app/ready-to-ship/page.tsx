@@ -106,7 +106,7 @@ export default function ReadyToShipPage() {
       return;
     }
 
-    const quantity = order.merchandiseSubtotal == null ? order.products?.length ?? 0 : 0;
+    const quantity = order.products?.length ?? 0;
     if (quantity) sendLabel(order, quantity);
     else setLabelDraft({ id: order.id, quantity: "" });
   }
