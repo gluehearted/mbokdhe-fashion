@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { useToast } from "@/components/ToastProvider";
+import { shippingLabel } from "@/lib/crm/shipping-label";
 
 interface Customer {
   id: string;
@@ -25,7 +26,7 @@ interface Product {
 interface Order {
   id: string;
   customerId: string;
-  customer: Customer;
+  customer: Customer | null;
   status: string;
   shippingCourier?: string | null;
   shippingService?: string | null;
@@ -33,35 +34,15 @@ interface Order {
   dpAmount: number;
   totalPrice: number;
   trackingNo?: string | null;
+  notes?: string | null;
   createdAt: string;
   products: Product[];
 }
 
-function formatWhatsAppNumber(phone: string): string {
-  let cleaned = phone.replace(/[^0-9]/g, "");
-  
-  if (cleaned.startsWith("0")) {
-    cleaned = "62" + cleaned.slice(1);
-  } else if (cleaned.startsWith("8")) {
-    cleaned = "62" + cleaned;
-  }
-  
-  return cleaned;
-}
-
-function generateShippingTemplate(o: Order): string {
-  const c = o.customer;
-  if (!c) return "";
-
-  const wa = formatWhatsAppNumber(c.whatsapp);
-  const rawAddress = c.addressDetail ? c.addressDetail.trim() : "";
-  const rawDomisili = c.domisili ? c.domisili.trim() : "";
-
-  return `Nama: ${c.name}
-No. WA: ${wa}
-Alamat: ${rawAddress.toUpperCase()}
-DOMISILI / KOTA: ${rawDomisili.toUpperCase()} (${rawDomisili})
-Ekspedisi: ${o.shippingCourier || "JNE"}`;
+function generateShippingTemplate(order: Order) {
+  if (!order.customer) return "";
+  const label = shippingLabel({ ...order, customer: order.customer });
+  return [...label.recipient, `Ekspedisi: ${label.courier}`, ...(label.notes ? [`Catatan Pesanan:\n${label.notes}`] : [])].join("\n");
 }
 
 export default function ReadyToShipPage() {
@@ -75,6 +56,8 @@ export default function ReadyToShipPage() {
   const [editingResiOrder, setEditingResiOrder] = useState<Order | null>(null);
   const [trackingNoInput, setTrackingNoInput] = useState("");
   const [savingResi, setSavingResi] = useState(false);
+  const [printing, setPrinting] = useState<string | null>(null);
+  const [printerLink, setPrinterLink] = useState<{ id: string; href: string } | null>(null);
 
   const fetchReadyOrders = useCallback(async () => {
     setLoading(true);
@@ -110,12 +93,34 @@ export default function ReadyToShipPage() {
     };
   }, [fetchReadyOrders]);
 
-  const handleCopyTemplate = (o: Order) => {
-    const text = generateShippingTemplate(o);
-    navigator.clipboard.writeText(text);
-    showToast(`Template label pengiriman '${o.customer?.name}' berhasil disalin!`, "success");
-  };
+  async function handleCopyTemplate(order: Order) {
+    try {
+      await navigator.clipboard.writeText(generateShippingTemplate(order));
+      showToast("Label pengiriman berhasil disalin.", "success");
+    } catch {
+      showToast("Label gagal disalin. Salin teks dari pratinjau.", "error");
+    }
+  }
 
+  async function handlePrint(order: Order) {
+    setPrinting(order.id);
+    setPrinterLink(null);
+    try {
+      const pathname = `/api/print-label/${encodeURIComponent(order.id)}`;
+      const response = await fetch(pathname, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.error || "Izin cetak label gagal dibuat.");
+      const labelUrl = new URL(pathname, window.location.origin);
+      labelUrl.searchParams.set("grant", data.grant);
+      const href = `my.bluetoothprint.scheme://${labelUrl.href}`;
+      setPrinterLink({ id: order.id, href });
+      window.location.assign(href);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Printer belum dapat dibuka.", "error");
+    } finally {
+      setPrinting(null);
+    }
+  }
 
   const handleSaveResiAndShip = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -294,15 +299,19 @@ export default function ReadyToShipPage() {
 
                   {/* Actions Bar */}
                   <div className="flex flex-wrap gap-2 pt-2 border-t border-[#eaeaea] dark:border-slate-800/80">
-                    <a
-                      href={`my.bluetoothprint.scheme://https://mbokdhe-fashion.vercel.app/api/print-label/${o.id}`}
-                      className="flex-1 py-2 bg-[#111111] hover:bg-[#333333] dark:bg-[#f3f3f3] dark:hover:bg-slate-200 text-white dark:text-[#111111] rounded-[6px] text-xs font-bold uppercase font-technical cursor-pointer flex items-center justify-center gap-1.5 transition-colors border border-[#111111] dark:border-[#f3f3f3]"
+                    <button
+                      type="button"
+                      onClick={() => void handlePrint(o)}
+                      disabled={Boolean(printing) || !o.customer}
+                      className="flex-1 py-2 rounded-[6px] bg-[#111111] text-white dark:bg-white dark:text-black text-xs font-bold disabled:opacity-50"
                     >
-                      <span>Cetak Label Thermal</span>
-                    </a>
+                      {printing === o.id ? "Menyiapkan Label…" : "Cetak Label Thermal"}
+                    </button>
 
                     <button
-                      onClick={() => handleCopyTemplate(o)}
+                      type="button"
+                      onClick={() => void handleCopyTemplate(o)}
+                      disabled={!o.customer}
                       className="flex-1 py-2 bg-white hover:bg-[#f5f5f5] dark:bg-[#141517] dark:hover:bg-slate-800 text-[#111111] dark:text-[#f3f3f3] font-bold text-xs rounded-[6px] transition-colors border border-[#eaeaea] dark:border-slate-800 flex items-center justify-center gap-1 cursor-pointer font-technical uppercase"
                     >
                       <span>Salin Label</span>
@@ -318,6 +327,9 @@ export default function ReadyToShipPage() {
                       Input Resi & Tandai Dikirim
                     </button>
                   </div>
+                  {printerLink?.id === o.id && (
+                    <a href={printerLink.href} className="block text-sm underline">Buka aplikasi printer</a>
+                  )}
                 </div>
               );
             })}

@@ -125,3 +125,21 @@ test('inline text limits, normalization, control bytes and field isolation', asy
   const text = '<img src=x onerror=alert(1)>\nCatatan & \"kutipan\"';
   assert.equal(parseClassificationChange({field:'crisisStatus',value:text,expectedValue:'Normal'}).value,text);
 });
+
+test('printer grants expire and authorize one order only', async () => {
+  const { issueLabelGrant, validLabelGrant } = (await import(pathToFileURL(join(process.env.CRM_TEST_BUILD_DIR,'label-grant.js')).href)).default;
+  const grant = issueLabelGrant('synthetic-secret', 'order-a', 1000);
+  assert.equal(validLabelGrant('synthetic-secret', 'order-a', grant, 1001), true);
+  assert.equal(validLabelGrant('synthetic-secret', 'order-b', grant, 1001), false);
+  assert.equal(validLabelGrant('different-secret', 'order-a', grant, 1001), false);
+  assert.equal(validLabelGrant('synthetic-secret', 'order-a', grant, 1300), false);
+});
+
+test('label payload keeps the saved courier and distinguishes shipping notes from customer fields', async () => {
+  const { shippingLabel } = (await import(pathToFileURL(join(process.env.CRM_TEST_BUILD_DIR,'shipping-label.js')).href)).default;
+  assert.deepEqual(shippingLabel({
+    customer: { name: 'Synthetic', whatsapp: '+62 812 000', addressDetail: 'A & B', domisili: 'Jakarta', courier: 'TIKI' },
+    shippingCourier: 'JNE',
+    notes: 'Gate A\nLevel 2',
+  }), { courier: 'JNE', recipient: ['Nama: Synthetic', 'No. WA: 0812000', 'Alamat: A & B', 'DOMISILI / KOTA: Jakarta'], notes: 'Gate A\nLevel 2' });
+});

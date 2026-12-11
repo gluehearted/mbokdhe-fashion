@@ -1,130 +1,66 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { CrmError } from "@/lib/crm/contracts";
+import { failure, requireStaff } from "@/lib/crm/request";
+import { issueLabelGrant, validLabelGrant } from "@/lib/crm/label-grant";
+import { shippingLabel } from "@/lib/crm/shipping-label";
 
-export async function GET(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> }
-) {
+type Context = { params: Promise<{ id: string }> };
+const privateHeaders = { "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" };
+const printerHeaders = { ...privateHeaders, "Access-Control-Allow-Origin": "*" };
+const separator = "--------------------------------";
+const textItem = (content: string, bold = 0, align = 0) => ({ type: 0, content, bold, align, format: 0 });
+const escapeLabel = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r?\n/g, "<br />");
+
+export async function POST(request: Request, { params }: Context) {
   try {
-    const resolvedParams = await params;
-    const orderId = resolvedParams.id;
+    const { supabase } = await requireStaff(request);
+    const { id } = await params;
+    const secret = process.env.PRINT_LABEL_SECRET || process.env.CRON_SECRET;
+    if (!secret || !process.env.SUPABASE_SERVICE_ROLE_KEY) throw new CrmError("Cetak thermal belum dikonfigurasi.", 503);
 
-    // BYPASS KEAMANAN: Gunakan url dan service_role_key atau anon_key bawaan environment
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-    const supabaseServiceKey =
-      process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-      process.env.SUPABASE_ANON_KEY!;
+    const { data, error } = await supabase.from("orders").select("id").eq("id", id).maybeSingle();
+    if (error) throw error;
+    if (!data) throw new CrmError("Pesanan tidak ditemukan.", 404);
+    return NextResponse.json({ success: true, grant: issueLabelGrant(secret, id) }, { headers: privateHeaders });
+  } catch (error) {
+    return failure(error, "Izin cetak label belum dapat dibuat.");
+  }
+}
 
-    if (!supabaseUrl || !supabaseServiceKey) {
-      return NextResponse.json(
-        {
-          "0": { type: 0, content: "Supabase Key belum disetel di Vercel/Env", bold: 0, align: 1, format: 0 }
-        },
-        {
-          headers: {
-            "Access-Control-Allow-Origin": "*",
-            "Content-Type": "application/json",
-          },
-        }
-      );
-    }
+export async function GET(request: Request, { params }: Context) {
+  const { id } = await params;
+  const secret = process.env.PRINT_LABEL_SECRET || process.env.CRON_SECRET;
+  const grant = new URL(request.url).searchParams.get("grant") || "";
+  if (!secret || !validLabelGrant(secret, id, grant)) {
+    return NextResponse.json({ "0": textItem("Izin cetak tidak berlaku. Buka kembali dari halaman pesanan.") }, { status: 403, headers: printerHeaders });
+  }
 
-    const supabase = createClient(supabaseUrl, supabaseServiceKey);
-
-    // 1. Ambil data order dari Supabase
-    const { data: order, error } = await supabase
-      .from("orders")
-      .select("*, customer:customers(*)")
-      .eq("id", orderId)
-      .single();
-
+  try {
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!url || !serviceKey) return NextResponse.json({ "0": textItem("Cetak thermal belum dikonfigurasi.") }, { status: 503, headers: printerHeaders });
+    const supabase = createClient(url, serviceKey, { auth: { autoRefreshToken: false, persistSession: false } });
+    const { data: order, error } = await supabase.from("orders")
+      .select("shippingCourier,notes,customer:customers(name,whatsapp,addressDetail,domisili,courier)")
+      .eq("id", id).maybeSingle();
+    if (error) throw error;
     const customer = Array.isArray(order?.customer) ? order.customer[0] : order?.customer;
+    if (!order || !customer) return NextResponse.json({ "0": textItem("Data penerima tidak ditemukan.") }, { status: 404, headers: printerHeaders });
 
-    if (error || !order || !customer) {
-      return NextResponse.json(
-        {
-          "0": { type: 0, content: "Data pesanan tidak ditemukan di Database", bold: 0, align: 1, format: 0 }
-        },
-        {
-          headers: {
-            "Access-Control-Allow-Origin": "*",
-            "Content-Type": "application/json",
-          },
-        }
-      );
-    }
-
-    // 2. Ekstrak data pelanggan
-    const customerName = customer.name || "-";
-    let rawWA = (customer.whatsapp || "").trim().replace(/\D/g, "");
-    if (rawWA.startsWith("62")) {
-      rawWA = "0" + rawWA.slice(2);
-    } else if (rawWA.startsWith("8")) {
-      rawWA = "0" + rawWA;
-    }
-    const customerWA = rawWA || "-";
-    const addressDetail = customer.addressDetail || "-";
-    const domisili = customer.domisili || "-";
-    const courier = order.shippingCourier || customer.courier || "Ekspedisi";
-    
-    // Ambil data catatan (notes)
-    const notes = order.notes ? order.notes.trim() : null;
-
-    // 3. Susun data instruksi cetak (menggunakan let atau var array agar bisa di-push)
-    type PrintItem =
-      | { type: 1; path: string; align: number }
-      | { type: 0; content: string; bold: number; align: number; format: number };
-
-    const printData: PrintItem[] = [
-      {
-        type: 1,
-        path: "https://csoeufwcicpbecqzffyu.supabase.co/storage/v1/object/public/assets/logo_mbokdhe.png",
-        align: 1
-      },
-      { type: 0, content: "--------------------------------", bold: 0, align: 1, format: 0 },
-      { type: 0, content: `Ekspedisi: ${courier.toUpperCase()}`, bold: 1, align: 0, format: 0 },
-      { type: 0, content: " ", bold: 0, align: 0, format: 0 },
-      { type: 0, content: "KEPADA (PENERIMA):", bold: 1, align: 0, format: 0 },
-      { 
-        type: 0, 
-        content: `Nama: ${customerName}<br />No. WA: ${customerWA}<br />Alamat: ${addressDetail}<br />DOMISILI / KOTA: ${domisili}`, 
-        bold: 0, 
-        align: 0, 
-        format: 0 
-      },
+    const label = shippingLabel({ ...order, customer });
+    const items = [
+      { type: 1, path: "https://csoeufwcicpbecqzffyu.supabase.co/storage/v1/object/public/assets/logo_mbokdhe.png", align: 1 },
+      textItem(separator, 0, 1),
+      textItem(`Ekspedisi: ${escapeLabel(label.courier.toUpperCase())}`),
+      textItem(" "),
+      textItem("KEPADA (PENERIMA):", 1),
+      textItem(label.recipient.map(escapeLabel).join("<br />"), 1),
+      ...(label.notes ? [textItem(separator), textItem("CATATAN PESANAN:", 1), textItem(escapeLabel(label.notes))] : []),
     ];
-
-    // LOGIKA TAMBAHAN UNTUK CATATAN (Hanya ditambahkan jika notes tidak kosong)
-    if (notes) {
-      // Ubah enter/newline menjadi <br /> agar printer mencetak baris baru dengan benar
-      const formattedNotes = notes.replace(/\n/g, "<br />");
-      
-      printData.push({ type: 0, content: "--------------------------------", bold: 0, align: 1, format: 0 });
-      printData.push({ type: 0, content: "CATATAN PESANAN:", bold: 1, align: 0, format: 0 });
-      printData.push({ type: 0, content: formattedNotes, bold: 0, align: 0, format: 0 });
-    }
-
-    // Wajib ubah Array menjadi Object berindeks ("0": {...}, "1": {...})
-    // (Ini meniru perilaku JSON_FORCE_OBJECT yang diwajibkan aplikasi Android Bluetooth Print)
-    const formattedPrintData = Object.assign({}, printData);
-
-    return NextResponse.json(formattedPrintData, {
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Content-Type": "application/json",
-      }
-    });
-
-  } catch (err: unknown) {
-    const errorObj = err as Error;
-    return NextResponse.json({
-      "0": { type: 0, content: `Server Error: ${errorObj.message}`, bold: 0, align: 1, format: 0 }
-    }, {
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Content-Type": "application/json",
-      }
-    });
+    // Bluetooth Print expects indexed object keys for text and image instructions.
+    return NextResponse.json({ ...items }, { headers: printerHeaders });
+  } catch {
+    return NextResponse.json({ "0": textItem("Label belum dapat dimuat. Coba kembali dari halaman pesanan.") }, { status: 503, headers: printerHeaders });
   }
 }
