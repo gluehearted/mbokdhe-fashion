@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import sharp from 'sharp';
 import { randomUUID, createHash } from 'node:crypto';
-const { parseBatch, parseOrder, CrmError, PendingBatchError } = (await import(pathToFileURL(join(process.env.CRM_TEST_BUILD_DIR,'contracts.js')).href)).default;
+const { parseBatch, parseOrder, parseOrderSummary, CrmError, PendingBatchError } = (await import(pathToFileURL(join(process.env.CRM_TEST_BUILD_DIR,'contracts.js')).href)).default;
 const { saveBatch, uploadAll } = (await import(pathToFileURL(join(process.env.CRM_TEST_BUILD_DIR,'batch-workflow.js')).href)).default;
 const { sanitizePhoto } = (await import(pathToFileURL(join(process.env.CRM_TEST_BUILD_DIR,'image.js')).href)).default;
 
@@ -142,4 +142,14 @@ test('label payload keeps the saved courier and distinguishes shipping notes fro
     shippingCourier: 'JNE',
     notes: 'Gate A\nLevel 2',
   }), { courier: 'JNE', recipient: ['Nama: Synthetic', 'No. WA: 0812000', 'Alamat: A & B', 'DOMISILI / KOTA: Jakarta'], notes: 'Gate A\nLevel 2' });
+});
+
+test('simple order and summary changes accept zero shipping while validating explicit totals', () => {
+  const payload = { customerId: 'customer', courier: 'JNE', shippingCost: 0, merchandiseSubtotal: 150000, status: 'DP', dpAmount: 50000 };
+  assert.equal(parseOrderSummary(payload).shippingCost, 0);
+  assert.throws(() => parseOrderSummary({ ...payload, merchandiseSubtotal: -1 }), /rupiah bulat/);
+  assert.throws(() => parseOrderSummary({ ...payload, shippingCost: undefined }), /Ongkir/);
+  assert.deepEqual(parseOrderSummary({ ship: true, trackingNo: 'ignore' }, true), { ship: true });
+  assert.deepEqual(parseOrderSummary({ expectedUpdatedAt: '2026-12-11T10:20:30', notes: 'Edit' }, true),
+    { expectedUpdatedAt: '2026-12-11T10:20:30', notes: 'Edit' });
 });

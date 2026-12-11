@@ -215,3 +215,48 @@ test('transactional CRM with synthetic PostgreSQL fixture', async t => {
     await assert.rejects(commit(b),/Sesi batch berakhir/);
   });
 });
+
+test('simple orders snapshot shipping, preserve payment and ship historical orders without replacing tracking', async () => {
+  const customerId = `simple-${randomUUID()}`;
+  await sql(`insert into public.customers(id,name,whatsapp,"addressDetail",courier,"shippingCost")
+    values(${quote(customerId)},'Synthetic Customer','000','Synthetic Address','JNE',12000)`);
+  const inputOrder = { customerId, merchandiseSubtotal: 150000, courier: 'JNE', shippingCost: 12000, status: 'DP', dpAmount: 50000, notes: 'Synthetic note' };
+  const save = (input, key = randomUUID(), actor = STAFF) => rpc('crm_create_simple_order',[quote(key),json(input)],actor);
+  const edit = (id, input, actor = STAFF) => rpc('crm_update_order_summary',[quote(id),json(input)],actor);
+  const read = async id => JSON.parse(await sql(`select row_to_json(o) from public.orders o where id=${quote(id)}`));
+
+  const key = randomUUID();
+  const [created, replay] = await Promise.all([save(inputOrder,key),save(inputOrder,key)]);
+  assert.deepEqual(created,replay);
+  assert.equal(created.totalPrice,162000);
+  assert.equal(await sql(`select count(*) from public.products where "orderId"=${quote(created.id)}`),'0');
+  const early = await read(created.id);
+  assert.deepEqual([early.merchandiseSubtotal,early.dpAmount,early.shippingCourier,early.shippingCost],[150000,50000,'JNE',12000]);
+  await assert.rejects(save({...inputOrder,dpAmount:162000}),/DP harus/);
+  await assert.rejects(save(inputOrder,randomUUID(),OUTSIDER),/permission denied|insufficient_privilege/);
+  await assert.rejects(save({...inputOrder,merchandiseSubtotal: 100000},key),/sudah dipakai/);
+  await assert.rejects(createOrder(order([]),key),/sudah dipakai/);
+  await assert.rejects(edit(created.id,{ship:true}),/belum siap/);
+
+  await sql(`update public.customers set courier='TIKI',"shippingCost"=0 where id=${quote(customerId)}`);
+  assert.deepEqual(await save(inputOrder,key),created);
+  await assert.rejects(save(inputOrder),/ongkir berubah/);
+  const free = await save({...inputOrder,shippingCost:0,courier:'TIKI',status:'Siap Kirim',dpAmount:0});
+  assert.equal(free.totalPrice,150000);
+  await edit(created.id,{expectedUpdatedAt:early.updatedAt,status:'Dibatalkan',notes:'Cancelled - synthetic'});
+  const cancelled = await read(created.id);
+  assert.deepEqual([cancelled.dpAmount,cancelled.dpDate,cancelled.shippingCost,cancelled.totalPrice],[50000,early.dpDate,12000,162000]);
+  await assert.rejects(edit(created.id,{expectedUpdatedAt:early.updatedAt,notes:'stale'}),/telah diperbarui/);
+
+  const [bag] = await commit(await prepare(payload(1)));
+  const old = await createOrder(order([bag.id],{status:'Siap Kirim'}));
+  await sql(`update public.orders set "trackingNo"='SYNTHETIC-RESI' where id=${quote(old.id)}`);
+  await assert.rejects(edit(old.id,{ship:true},OUTSIDER),/permission denied|insufficient_privilege/);
+  const [shipped,retried] = await Promise.all([edit(old.id,{ship:true}),edit(old.id,{ship:true})]);
+  assert.deepEqual(shipped,retried);
+  const shippedRow = await read(old.id);
+  assert.deepEqual([shippedRow.status,shippedRow.trackingNo,shippedRow.merchandiseSubtotal],['Dikirim','SYNTHETIC-RESI',null]);
+  assert.equal(await sql(`select status from public.products where "orderId"=${quote(old.id)}`),'Terjual');
+  await edit(free.id,{ship:true});
+  assert.equal((await read(free.id)).status,'Dikirim');
+});

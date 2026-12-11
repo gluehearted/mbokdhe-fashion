@@ -153,6 +153,14 @@ Respons sukses menyediakan `Server-Timing` (`auth`, `db`) dan correlation ID. Lo
 
 Vercel Functions dijalankan di `syd1` agar dekat dengan Supabase di Sydney. `POST /api/orders` memeriksa origin dan sesi di handler serta kewenangan staff di RPC; `proxy.ts` melewati panggilan Auth yang duplikat untuk metode/rute itu saja. GET dan rute lain tetap memakai pemeriksaan sebelumnya.
 
+## Rollout order sederhana dan label thermal
+
+Pasang `supabase/migrations/20261211230000_crm_simple_orders.sql` pada database Mbokdhe Fashion yang sudah memakai migrasi CRM sebelumnya. Gunakan mode `apply` di `tooling/database.mjs`. Migrasi menambah subtotal nullable dan RPC baru. Order historis menggunakan nilai subtotal kosong dan tetap dapat dibaca oleh API lama. Verifikasi akses staf dan kedua jenis order sebelum mengaktifkan tampilan baru.
+
+Form baru menyimpan ongkir dan ekspedisi dari profil pelanggan sebagai snapshot order. Perubahan profil sebelum submit mengharuskan admin meninjau nilai terbaru. **Tandai Dikirim** mempertahankan resi historis dan memperbarui produk terkait dalam satu transaksi. Pembatalan dari form baru mempertahankan catatan DP yang sudah tersimpan.
+
+Cetak thermal membutuhkan `SUPABASE_SERVICE_ROLE_KEY` dan secret server untuk grant label. Gunakan `PRINT_LABEL_SECRET` bila ingin memisahkannya dari `CRON_SECRET`. Grant berlaku lima menit dan hanya untuk satu order. Setelah deploy preview, coba **Cetak Label Thermal** pada perangkat Bluetooth Print admin. Jika aplikasi Android tidak langsung terbuka, gunakan tautan **Buka aplikasi printer** yang ditampilkan setelah izin cetak terbit.
+
 ## Maintenance Storage
 
 Untuk cron, set `SUPABASE_SERVICE_ROLE_KEY` dan `CRON_SECRET` pada environment server/hosting melalui pengelolaan secret. Jangan masukkan keduanya ke frontend atau commit. Endpoint `/api/cron/cleanup-storage` hanya menerima `Authorization: Bearer <CRON_SECRET>`; user-agent bukan bukti otorisasi. `vercel.json` menjadwalkan maintenance setiap hari, 00:00 UTC.

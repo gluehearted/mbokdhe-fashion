@@ -94,3 +94,24 @@ export function parseOrder(value: unknown): OrderPayload {
     status: body.status, dpAmount: money(body.dpAmount ?? 0, "DP"), notes: text(body.notes, 2000, "Catatan"),
   };
 }
+
+export function parseOrderSummary(value: unknown, editing = false) {
+  const body = object(value);
+  if (editing && body.ship === true) return { ship: true };
+  if ((!editing || body.status !== undefined) && !ORDER_STATUSES.some(status => status === body.status)) {
+    throw new CrmError("Status pesanan tidak valid.");
+  }
+  return {
+    ...(editing ? { expectedUpdatedAt: text(body.expectedUpdatedAt, 80, "Versi pesanan", true) } : {}),
+    ...(!editing || body.status !== undefined ? { status: body.status } : {}),
+    ...(!editing || body.notes !== undefined ? { notes: text(body.notes, 2000, "Catatan") } : {}),
+    ...(!editing || body.dpAmount !== undefined ? { dpAmount: money(body.dpAmount ?? 0, "DP") } : {}),
+    ...(!editing || body.merchandiseSubtotal !== undefined
+      ? { merchandiseSubtotal: money(body.merchandiseSubtotal, "Total harga barang") } : {}),
+    ...(!editing || body.customerId !== undefined ? {
+      customerId: text(body.customerId, 200, "Pelanggan", true),
+      courier: text(body.courier, 80, "Ekspedisi", true),
+      shippingCost: money(body.shippingCost, "Ongkir"),
+    } : {}),
+  };
+}

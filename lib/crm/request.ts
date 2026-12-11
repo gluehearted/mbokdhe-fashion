@@ -36,6 +36,8 @@ export function failure(error: unknown, fallback = "Penyimpanan gagal. Silakan c
 
 export function rpcFailure(error: { code?: string; message?: string }): CrmError {
   if (error.code === "42501") return new CrmError("Akun tidak memiliki akses CRM.", 403);
+  if (error.code === "PT404") return new CrmError(error.message || "Data tidak ditemukan.", 404);
+  if (error.code === "PT412") return new CrmError(error.message || "Data berubah. Muat ulang sebelum menyimpan.", 412);
   if (error.code === "P0001") return new CrmError(error.message || "Data tidak valid.", 409);
   if (error.code === "PGRST202") return new CrmError("Pembaruan database belum terpasang. Hubungi pengelola.", 503);
   return new CrmError("Database belum dapat menyelesaikan penyimpanan. Coba lagi dengan draft yang sama.", 503);
