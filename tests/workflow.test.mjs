@@ -152,3 +152,17 @@ test('dashboard uses the WIB week, sums stored tagihan, and recognizes legacy re
   assert.deepEqual(week.days[0], { date: '2026-12-14', spending: 162000, ready: 1 });
   assert.equal(week.days.slice(1).reduce((sum, day) => sum + day.spending + day.ready, 0), 0);
 });
+
+test('WhatsApp draft targets the normalized recipient with quantity, merchandise subtotal and shipping', async () => {
+  const { whatsappOrderLabel } = (await import(pathToFileURL(join(process.env.CRM_TEST_BUILD_DIR,'whatsapp-label.js')).href)).default;
+  const link = new URL(whatsappOrderLabel('0812-0000-0000', 3, 150000, 12000));
+  assert.equal(link.origin, 'https://wa.me');
+  assert.equal(link.pathname, '/6281200000000');
+  const lines = link.searchParams.get('text').split('\n');
+  assert.equal(lines.length, 4);
+  assert.equal(lines[1], 'Jumlah tas: 3');
+  assert.match(lines[2], /^Total harga barang: Rp\s*150\.000$/);
+  assert.match(lines[3], /^Ongkos kirim: Rp\s*12\.000$/);
+  assert.equal(whatsappOrderLabel('', 3, 150000, 12000), null);
+  assert.equal(whatsappOrderLabel('+6281200000000', 0, 150000, 12000), null);
+});

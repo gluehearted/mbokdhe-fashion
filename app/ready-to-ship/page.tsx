@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef, type FormEvent } from "react";
 import { useToast } from "@/components/ToastProvider";
 import { ConfirmModal } from "@/components/ConfirmModal";
+import { formatWhatsAppNumber, whatsappOrderLabel } from "@/lib/crm/whatsapp-label";
 
 interface Customer {
   id: string;
@@ -22,20 +23,10 @@ interface Order {
   shippingCost: number;
   dpAmount: number;
   totalPrice: number;
+  merchandiseSubtotal?: number | null;
+  products?: { id: string }[];
   notes?: string | null;
   createdAt: string;
-}
-
-function formatWhatsAppNumber(phone: string): string {
-  let cleaned = phone.replace(/[^0-9]/g, "");
-  
-  if (cleaned.startsWith("0")) {
-    cleaned = "62" + cleaned.slice(1);
-  } else if (cleaned.startsWith("8")) {
-    cleaned = "62" + cleaned;
-  }
-  
-  return cleaned;
 }
 
 function generateShippingTemplate(o: Order): string {
@@ -61,6 +52,7 @@ export default function ReadyToShipPage() {
   const [search, setSearch] = useState("");
   const [courierFilter, setCourierFilter] = useState("ALL");
 
+  const [labelDraft, setLabelDraft] = useState<{ id: string; quantity: string } | null>(null);
   const [orderToShip, setOrderToShip] = useState<Order | null>(null);
   const [shipping, setShipping] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -94,13 +86,34 @@ export default function ReadyToShipPage() {
     };
   }, [fetchReadyOrders]);
 
-  async function handleCopyTemplate(order: Order) {
-    try {
-      await navigator.clipboard.writeText(generateShippingTemplate(order));
-      showToast("Label pengiriman berhasil disalin.", "success");
-    } catch {
-      showToast("Label gagal disalin. Salin teks dari pratinjau.", "error");
+  function sendLabel(order: Order, quantity: number) {
+    const phone = order.customer?.whatsapp ?? "";
+    const shippingCost = order.shippingCost ?? 0;
+    const subtotal = order.merchandiseSubtotal ?? Math.max(0, order.totalPrice - shippingCost);
+    const link = whatsappOrderLabel(phone, quantity, subtotal, shippingCost);
+    if (!link) {
+      showToast("Periksa nomor WhatsApp pelanggan dan jumlah tas.", "error");
+      return;
     }
+    window.open(link, "_blank", "noopener,noreferrer");
+    setLabelDraft(null);
+  }
+
+  function prepareLabel(order: Order) {
+    const phone = formatWhatsAppNumber(order.customer?.whatsapp ?? "");
+    if (!/^[1-9]\d{6,14}$/.test(phone)) {
+      showToast("Nomor WhatsApp pelanggan belum valid.", "error");
+      return;
+    }
+
+    const quantity = order.merchandiseSubtotal == null ? order.products?.length ?? 0 : 0;
+    if (quantity) sendLabel(order, quantity);
+    else setLabelDraft({ id: order.id, quantity: "" });
+  }
+
+  function submitLabel(event: FormEvent, order: Order) {
+    event.preventDefault();
+    if (labelDraft?.id === order.id) sendLabel(order, Number(labelDraft.quantity));
   }
 
   async function confirmShipment() {
@@ -261,11 +274,11 @@ export default function ReadyToShipPage() {
 
                     <button
                       type="button"
-                      onClick={() => void handleCopyTemplate(o)}
+                      onClick={() => prepareLabel(o)}
                       disabled={!o.customer}
                       className="flex-1 py-2 bg-white hover:bg-[#f5f5f5] dark:bg-[#141517] dark:hover:bg-slate-800 text-[#111111] dark:text-[#f3f3f3] font-bold text-xs rounded-[6px] transition-colors border border-[#eaeaea] dark:border-slate-800 flex items-center justify-center gap-1 cursor-pointer font-technical uppercase"
                     >
-                      <span>Salin Label</span>
+                      <span>Kirim Label</span>
                     </button>
 
                     <button
@@ -276,6 +289,26 @@ export default function ReadyToShipPage() {
                       Tandai Dikirim
                     </button>
                   </div>
+
+                  {labelDraft?.id === o.id && (
+                    <form onSubmit={event => submitLabel(event, o)} className="flex flex-wrap items-end gap-2 rounded-[6px] border border-[#eaeaea] bg-[#fbfbfa] p-3 dark:border-slate-800 dark:bg-[#1c1d1f]">
+                      <label className="min-w-24 flex-1 space-y-1 text-xs font-semibold">
+                        <span>Jumlah tas</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[1-9][0-9]*"
+                          required
+                          autoFocus
+                          value={labelDraft.quantity}
+                          onChange={event => setLabelDraft({ id: o.id, quantity: event.target.value })}
+                          className="block w-full rounded-[6px] border border-[#eaeaea] bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#141517]"
+                        />
+                      </label>
+                      <button type="submit" className="rounded-[6px] bg-[#111111] px-3 py-2 text-xs font-bold text-white dark:bg-white dark:text-black">Buka WhatsApp</button>
+                      <button type="button" onClick={() => setLabelDraft(null)} className="rounded-[6px] border border-[#eaeaea] px-3 py-2 text-xs font-semibold dark:border-slate-700">Batal</button>
+                    </form>
+                  )}
                 </div>
               );
             })}
