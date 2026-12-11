@@ -43,7 +43,7 @@ export default function RootLayout({
                 <main className="flex-1 flex flex-col h-screen ml-0 md:ml-[260px] relative w-full overflow-hidden transition-all duration-200">
                   {children}
                 </main>
-                {pathname !== "/orders/new" && (
+                {pathname !== "/orders/new" && pathname !== "/dashboard" && (
                   <Link
                     href="/orders/new"
                     className="fixed bottom-6 right-6 z-50 w-12 h-12 bg-[#111111] hover:bg-[#333333] dark:bg-[#f3f3f3] dark:hover:bg-slate-200 active:scale-95 text-white dark:text-[#111111] rounded-[6px] shadow-[0_4px_12px_rgba(0,0,0,0.08)] flex items-center justify-center transition-all duration-200 border border-[#eaeaea] dark:border-slate-700 group cursor-pointer"
