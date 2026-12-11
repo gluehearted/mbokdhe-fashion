@@ -2,12 +2,16 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import CustomerForm, { type Customer } from "@/components/forms/CustomerForm";
 import { MAX_MONEY, ORDER_STATUSES } from "@/lib/crm/contracts";
 
 const currency = new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 });
-const fieldClass = "w-full rounded-md border border-slate-300 bg-white p-2.5 text-sm dark:border-slate-700 dark:bg-[#1c1d1f]";
-const buttonClass = "rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold disabled:opacity-50 dark:border-slate-700";
+const fieldClass = "block w-full rounded-[6px] border border-[#eaeaea] bg-white p-2.5 text-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1f6c9f] dark:border-slate-700 dark:bg-[#1c1d1f]";
+const buttonClass = "inline-flex min-h-9 items-center rounded-[6px] border border-[#eaeaea] bg-[#f5f5f5] px-3 py-1.5 text-xs font-bold hover:bg-slate-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1f6c9f] dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700";
+const cardClass = "min-w-0 space-y-4 rounded-[8px] border border-[#eaeaea] bg-white p-4 shadow-[0_2px_8px_rgba(0,0,0,0.01)] sm:p-5 dark:border-slate-800 dark:bg-[#141517]";
+const titleClass = "border-b border-[#eaeaea] pb-3 text-xs font-bold uppercase font-technical dark:border-slate-800";
+const submitClass = "w-full rounded-[6px] bg-[#111111] px-4 py-3 text-xs font-bold uppercase font-technical text-white hover:bg-[#333333] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1f6c9f] disabled:opacity-50 dark:bg-white dark:text-black dark:hover:bg-slate-200";
 
 const statusLabels: Record<(typeof ORDER_STATUSES)[number], string> = {
   Menunggu: "Menunggu Pembayaran",
@@ -171,68 +175,103 @@ export default function OrderForm({ orderId, startDp }: { orderId?: string; star
     }
   }
 
-  if (loading || (orderId && !saved)) {
-    return <div className="p-6 pl-14 md:pl-6" role="status">{loading ? "Memuat pesanan…" : error}</div>;
-  }
-
   return (
-    <main className="mx-auto w-full max-w-3xl space-y-5 p-4 pt-14 md:p-6">
-      <h1 className="text-xl font-semibold">{orderId ? "Edit Pesanan" : "Buat Pesanan Baru"}</h1>
-      {error && <p role="alert" className="rounded-md bg-red-100 p-3 text-sm text-red-900">{error}</p>}
-      <form onSubmit={submit} className="space-y-4">
-        <fieldset disabled={locked} className="space-y-4">
-          <section className="space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-semibold">Pelanggan</h2>
-              {!historical && <button type="button" className={buttonClass} onClick={() => setCustomerModal(true)}>Tambah Pelanggan</button>}
-            </div>
-            {customer && (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm">{customer.name} · {customer.whatsapp}{customer.domisili ? ` · ${customer.domisili}` : ""}</p>
-                {!historical && <button type="button" className={buttonClass} onClick={() => { setCustomer(null); setSearch(""); }}>Ganti pelanggan</button>}
-              </div>
+    <div className="flex min-h-0 w-full flex-1 flex-col overflow-hidden">
+      <header className="flex min-h-16 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#eaeaea] bg-white py-2 pl-14 pr-3 md:px-6 dark:border-slate-800 dark:bg-[#141517]">
+        <h1 className="text-sm font-bold uppercase font-technical">
+          {orderId ? `Edit Pesanan #${orderId.slice(0, 8).toUpperCase()}` : "Buat Pesanan Baru"}
+        </h1>
+        <Link href="/orders" className={buttonClass}>Kembali ke Pesanan</Link>
+      </header>
+
+      <div className="flex-1 overflow-auto px-3.5 pb-20 pt-4 sm:p-6 sm:pb-20">
+        <div className="mx-auto max-w-6xl">
+          {error && <p role="alert" className="mb-4 rounded-[6px] border border-red-200 bg-red-50 p-3 text-sm text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-200">{error}</p>}
+          {loading ? <p role="status" className="py-8 text-center text-sm text-slate-600 dark:text-slate-300">Memuat pesanan…</p> :
+            (!orderId || saved) && (
+              <form onSubmit={submit}>
+                <fieldset disabled={locked} className="grid min-w-0 gap-4 lg:grid-cols-12 lg:gap-6">
+                  <div className="min-w-0 space-y-4 lg:col-span-7">
+                    <section className={cardClass}>
+                      <div className={`flex flex-wrap items-center justify-between gap-2 ${titleClass}`}>
+                        <h2>Pelanggan</h2>
+                        {!historical && <button type="button" className="text-xs font-bold normal-case text-[#1f6c9f] hover:underline focus-visible:outline-2 dark:text-sky-300" onClick={() => setCustomerModal(true)}>Tambah Pelanggan</button>}
+                      </div>
+                      {customer && (
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[#eaeaea] bg-[#f5f5f5] p-3 dark:border-slate-800 dark:bg-[#1c1d1f]">
+                          <div className="flex min-w-0 items-center gap-3">
+                            <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-full bg-[#111111] text-xs font-bold text-white dark:bg-white dark:text-black">{customer.name.slice(0, 1).toUpperCase()}</span>
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold">{customer.name}</p>
+                              <p className="text-xs text-slate-600 dark:text-slate-300">{customer.whatsapp || "—"}{customer.domisili ? ` · ${customer.domisili}` : ""}</p>
+                            </div>
+                          </div>
+                          {!historical && <button type="button" className={buttonClass} onClick={() => { setCustomer(null); setSearch(""); }}>Ganti Pelanggan</button>}
+                        </div>
+                      )}
+                      {showCustomerPicker && (
+                        <div className="space-y-2">
+                          <label className="block text-sm" htmlFor="order-customer">Cari pelanggan</label>
+                          <input id="order-customer" value={search} onChange={event => { setSearch(event.target.value); setResults([]); }} className={fieldClass} placeholder="Nama atau nomor WhatsApp" />
+                          {searchError && <p role="status" className="text-sm">{searchError}</p>}
+                          {!!results.length && <ul className="max-h-48 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800">
+                            {results.map(item => <li key={item.id}><button type="button" className="w-full p-2.5 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800" onClick={() => selectCustomer(item)}>{item.name} · {item.whatsapp}</button></li>)}
+                          </ul>}
+                        </div>
+                      )}
+                    </section>
+
+                    <section className={cardClass}>
+                      <h2 className={titleClass}>Nilai Pesanan</h2>
+                      <label className="block space-y-1 text-sm">
+                        <span>Total harga barang</span>
+                        {historical ? <span className="block font-semibold">{currency.format(goodsTotal)}</span> :
+                          <input required inputMode="numeric" value={subtotal} onChange={event => setSubtotal(event.target.value)} className={fieldClass} />}
+                      </label>
+                    </section>
+                  </div>
+
+                  <div className="min-w-0 space-y-4 lg:col-span-5">
+                    <section className={cardClass}>
+                      <h2 className={titleClass}>Pengiriman &amp; Status</h2>
+                      <dl className="grid grid-cols-2 gap-3 rounded-[6px] bg-[#f5f5f5] p-3 text-sm dark:bg-[#1c1d1f]">
+                        <div className="min-w-0"><dt className="text-xs text-slate-600 dark:text-slate-300">Ekspedisi</dt><dd className="mt-1 font-semibold wrap-break-word">{courier || "—"}</dd></div>
+                        <div className="min-w-0"><dt className="text-xs text-slate-600 dark:text-slate-300">Ongkir</dt><dd className="mt-1 font-semibold">{shippingCost != null ? currency.format(shippingCost) : "—"}</dd></div>
+                      </dl>
+                      <label className="block space-y-1 text-sm">Status pesanan
+                        <select className={fieldClass} value={status} onChange={event => setStatus(event.target.value)}>
+                          {!ORDER_STATUSES.some(value => value === status) && <option value={status}>{status}</option>}
+                          {ORDER_STATUSES.map(value => <option key={value} value={value}>{statusLabels[value]}</option>)}
+                        </select>
+                      </label>
+                      {status === "DP" && <label className="block space-y-1 text-sm">Nominal DP
+                        <input required inputMode="numeric" className={fieldClass} value={dp} onChange={event => setDp(event.target.value)} />
+                      </label>}
+                      <label className="block space-y-1 text-sm">Catatan pesanan
+                        <textarea className={fieldClass} rows={3} maxLength={2000} value={notes} onChange={event => setNotes(event.target.value)} />
+                      </label>
+                    </section>
+
+                    <section className={cardClass}>
+                      <h2 className={titleClass}>Ringkasan Tagihan</h2>
+                      <dl className="space-y-2 text-sm">
+                        <div className="flex justify-between gap-3"><dt className="text-slate-600 dark:text-slate-300">Subtotal barang</dt><dd className="tabular-nums">{currency.format(goodsTotal)}</dd></div>
+                        <div className="flex justify-between gap-3"><dt className="text-slate-600 dark:text-slate-300">Ongkir</dt><dd className="tabular-nums">{shippingCost == null ? "—" : currency.format(shippingCost)}</dd></div>
+                        <div className="flex items-baseline justify-between gap-3 border-t border-[#eaeaea] pt-2 font-bold dark:border-slate-800"><dt>Total tagihan</dt><dd className="text-xl tabular-nums">{currency.format(total)}</dd></div>
+                        {status === "DP" && <div className="flex justify-between gap-3 text-[#1f6c9f] dark:text-sky-300"><dt>Sisa tagihan</dt><dd className="font-semibold tabular-nums">{currency.format(Math.max(0, total - (Number(dp) || 0)))}</dd></div>}
+                      </dl>
+                      {!outcomeUnknown && <button type="submit" className={submitClass}>{submitting ? "Menyimpan…" : orderId ? "Simpan Perubahan Pesanan" : "Simpan Pesanan"}</button>}
+                    </section>
+                  </div>
+                </fieldset>
+                {outcomeUnknown && <div className="mt-4 flex flex-wrap items-center gap-3">
+                  <button type="submit" disabled={submitting} className={`${submitClass} max-w-44`}>{submitting ? "Memeriksa…" : "Coba Lagi"}</button>
+                  <Link href="/orders" className={buttonClass}>Lihat Daftar Pesanan</Link>
+                </div>}
+              </form>
             )}
-            {showCustomerPicker && (
-              <div className="space-y-2">
-                <label className="block text-sm" htmlFor="order-customer">Cari pelanggan</label>
-                <input id="order-customer" value={search} onChange={event => { setSearch(event.target.value); setResults([]); }} className={fieldClass} placeholder="Nama atau nomor WhatsApp" />
-                {searchError && <p role="status" className="text-sm">{searchError}</p>}
-                {!!results.length && <ul className="max-h-48 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800">
-                  {results.map(item => <li key={item.id}><button type="button" className="w-full p-2.5 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800" onClick={() => selectCustomer(item)}>{item.name} · {item.whatsapp}</button></li>)}
-                </ul>}
-              </div>
-            )}
-          </section>
-          <section className="grid gap-4 rounded-lg border border-slate-200 p-4 dark:border-slate-800 sm:grid-cols-2">
-            <label className="space-y-1 text-sm sm:col-span-2">Total harga barang
-              {historical ? <span className="block font-semibold">{currency.format(goodsTotal)}</span> :
-                <input required inputMode="numeric" value={subtotal} onChange={event => setSubtotal(event.target.value)} className={fieldClass} />}
-            </label>
-            <p className="text-sm">Ekspedisi <strong className="block">{courier || "—"}</strong></p>
-            <p className="text-sm">Ongkir <strong className="block">{shippingCost != null ? currency.format(shippingCost) : "—"}</strong></p>
-            <p className="text-sm sm:col-span-2">Total tagihan <strong className="block text-xl">{currency.format(total)}</strong></p>
-            <label className="space-y-1 text-sm">Status pesanan
-              <select className={fieldClass} value={status} onChange={event => setStatus(event.target.value)}>
-                {!ORDER_STATUSES.some(value => value === status) && <option value={status}>{status}</option>}
-                {ORDER_STATUSES.map(value => <option key={value} value={value}>{statusLabels[value]}</option>)}
-              </select>
-            </label>
-            {status === "DP" && <label className="space-y-1 text-sm">Nominal DP
-              <input required inputMode="numeric" className={fieldClass} value={dp} onChange={event => setDp(event.target.value)} />
-              <span className="block">Sisa tagihan {currency.format(Math.max(0, total - (Number(dp) || 0)))}</span>
-            </label>}
-            <label className="space-y-1 text-sm sm:col-span-2">Catatan pesanan
-              <textarea className={fieldClass} rows={3} maxLength={2000} value={notes} onChange={event => setNotes(event.target.value)} />
-            </label>
-          </section>
-        </fieldset>
-        <div className="flex justify-end gap-2">
-          <button type="button" className={buttonClass} disabled={submitting} onClick={() => router.push("/orders")}>{outcomeUnknown ? "Lihat Daftar Pesanan" : "Kembali"}</button>
-          <button type="submit" disabled={submitting} className="rounded-md bg-[#111111] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50 dark:bg-white dark:text-black">
-            {submitting ? "Menyimpan…" : outcomeUnknown ? "Coba Lagi" : "Simpan Pesanan"}
-          </button>
         </div>
-      </form>
+      </div>
       {customerModal && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="Tambah Pelanggan">
           <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg bg-white p-4 dark:bg-[#141517]">
@@ -240,6 +279,6 @@ export default function OrderForm({ orderId, startDp }: { orderId?: string; star
           </div>
         </div>
       )}
-    </main>
+    </div>
   );
 }
