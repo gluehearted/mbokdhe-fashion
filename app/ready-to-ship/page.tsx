@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useToast } from "@/components/ToastProvider";
+import { ConfirmModal } from "@/components/ConfirmModal";
 import { shippingLabel } from "@/lib/crm/shipping-label";
 
 interface Customer {
@@ -10,17 +11,6 @@ interface Customer {
   whatsapp: string;
   addressDetail: string;
   domisili?: string | null;
-}
-
-interface Product {
-  id: string;
-  shop?: {
-    id: string;
-    name: string;
-  } | null;
-  capitalPrice?: number;
-  price: number;
-  description?: string | null;
 }
 
 interface Order {
@@ -33,10 +23,8 @@ interface Order {
   shippingCost: number;
   dpAmount: number;
   totalPrice: number;
-  trackingNo?: string | null;
   notes?: string | null;
   createdAt: string;
-  products: Product[];
 }
 
 function generateShippingTemplate(order: Order) {
@@ -53,28 +41,23 @@ export default function ReadyToShipPage() {
   const [search, setSearch] = useState("");
   const [courierFilter, setCourierFilter] = useState("ALL");
 
-  const [editingResiOrder, setEditingResiOrder] = useState<Order | null>(null);
-  const [trackingNoInput, setTrackingNoInput] = useState("");
-  const [savingResi, setSavingResi] = useState(false);
+  const [orderToShip, setOrderToShip] = useState<Order | null>(null);
+  const [shipping, setShipping] = useState(false);
   const [printing, setPrinting] = useState<string | null>(null);
   const [printerLink, setPrinterLink] = useState<{ id: string; href: string } | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const shippingLock = useRef(false);
 
   const fetchReadyOrders = useCallback(async () => {
     setLoading(true);
+    setLoadError("");
     try {
-      const res = await fetch("/api/orders");
+      const res = await fetch("/api/orders?status=Siap%20Kirim");
       const data = await res.json();
-      if (data.success) {
-        const ready = data.data.filter(
-          (o: Order) =>
-            o.status === "Siap Kirim" ||
-            o.status === "Siap Packing" ||
-            o.status === "Siap_Kirim"
-        );
-        setOrders(ready);
-      }
+      if (!res.ok || !data.success) throw new Error();
+      setOrders(data.data);
     } catch {
-      // Ignore
+      setLoadError("Daftar pesanan gagal dimuat.");
     } finally {
       setLoading(false);
     }
@@ -122,35 +105,28 @@ export default function ReadyToShipPage() {
     }
   }
 
-  const handleSaveResiAndShip = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingResiOrder) return;
-    setSavingResi(true);
-
+  async function confirmShipment() {
+    if (!orderToShip || shippingLock.current) return;
+    shippingLock.current = true;
+    setShipping(true);
     try {
-      const res = await fetch(`/api/orders/${editingResiOrder.id}`, {
+      const response = await fetch(`/api/orders/${encodeURIComponent(orderToShip.id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          trackingNo: trackingNoInput,
-          status: "Dikirim",
-        }),
+        body: JSON.stringify({ mode: "summary", ship: true }),
       });
-
-      const data = await res.json();
-      if (data.success) {
-        showToast(`Pesanan #${editingResiOrder.id.slice(0, 8)} berhasil ditandai 'Dikirim' dengan Resi ${trackingNoInput}.`, "success");
-        setEditingResiOrder(null);
-        fetchReadyOrders();
-      } else {
-        showToast(data.error || "Gagal memperbarui status pengiriman.", "error");
-      }
-    } catch {
-      showToast("Terjadi kesalahan koneksi.", "error");
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.error || "Status pesanan gagal diperbarui.");
+      setOrders(previous => previous.filter(order => order.id !== orderToShip.id));
+      setOrderToShip(null);
+      showToast("Pesanan berhasil ditandai dikirim.", "success");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Pesanan belum dikonfirmasi terkirim.", "error");
     } finally {
-      setSavingResi(false);
+      shippingLock.current = false;
+      setShipping(false);
     }
-  };
+  }
 
   const availableCouriers = useMemo(() => {
     const list = Array.from(new Set(orders.map((o) => o.shippingCourier || "JNE"))).filter(Boolean);
@@ -237,6 +213,8 @@ export default function ReadyToShipPage() {
         {/* Cards Grid */}
         {loading ? (
           <div className="text-center py-12 text-slate-400 dark:text-slate-500 text-xs font-technical uppercase">[ Loading pesanan siap dikirim... ]</div>
+        ) : loadError ? (
+          <p role="alert" className="py-8 text-center text-sm">{loadError} <button type="button" className="underline" onClick={() => void fetchReadyOrders()}>Coba lagi</button></p>
         ) : filteredOrders.length === 0 ? (
           <div className="bg-white dark:bg-[#141517] border border-[#eaeaea] dark:border-slate-800/80 rounded-[8px] p-12 text-center text-slate-400 dark:text-slate-500 text-xs font-technical uppercase">
             Tidak ada pesanan yang perlu dikirim saat ini. Semua pesanan sudah terkirim!
@@ -274,29 +252,6 @@ export default function ReadyToShipPage() {
                     </pre>
                   </div>
 
-                  {/* Product Summary */}
-                  <div className="p-3 bg-[#f5f5f5] dark:bg-[#1c1d1f] border border-[#eaeaea] dark:border-slate-800 rounded-[6px] text-xs space-y-1 font-technical">
-                    <div className="flex justify-between font-semibold text-[#111111] dark:text-white">
-                      <span>Rincian Produk ({o.products.length} Tas):</span>
-                      <span className="font-bold">Rp {o.totalPrice.toLocaleString("id-ID")}</span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {o.products.map((p) => {
-                        const desc = p.description?.trim();
-                        const displayText = desc || `#${p.id.toUpperCase()}`;
-                        return (
-                          <span
-                            key={p.id}
-                            className="bg-white dark:bg-[#141517] text-[#111111] dark:text-white border border-[#eaeaea] dark:border-slate-800 font-technical text-[9px] font-bold px-2 py-0.5 rounded-full"
-                            title={`ID: #${p.id.toUpperCase()}${p.shop?.name ? ` | Toko: ${p.shop.name}` : ""}`}
-                          >
-                            {displayText}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  </div>
-
                   {/* Actions Bar */}
                   <div className="flex flex-wrap gap-2 pt-2 border-t border-[#eaeaea] dark:border-slate-800/80">
                     <button
@@ -318,13 +273,11 @@ export default function ReadyToShipPage() {
                     </button>
 
                     <button
-                      onClick={() => {
-                        setEditingResiOrder(o);
-                        setTrackingNoInput(o.trackingNo || "");
-                      }}
+                      type="button"
+                      onClick={() => setOrderToShip(o)}
                       className="flex-1 py-2 bg-white hover:bg-[#f5f5f5] dark:bg-[#141517] dark:hover:bg-slate-800 text-[#111111] dark:text-[#f3f3f3] font-bold text-xs rounded-[6px] transition-colors border border-[#eaeaea] dark:border-slate-800 cursor-pointer font-technical uppercase"
                     >
-                      Input Resi & Tandai Dikirim
+                      Tandai Dikirim
                     </button>
                   </div>
                   {printerLink?.id === o.id && (
@@ -337,54 +290,16 @@ export default function ReadyToShipPage() {
         )}
       </div>
 
-      {/* Modal Input Resi */}
-      {editingResiOrder && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#141517] border border-[#eaeaea] dark:border-slate-800/80 rounded-[8px] max-w-md w-full p-6 space-y-4 shadow-[0_12px_40px_rgba(0,0,0,0.04)] animate-fade-in-up font-ui">
-            <h3 className="text-sm font-bold text-[#111111] dark:text-[#f3f3f3] border-b border-[#eaeaea] dark:border-slate-800 pb-3 uppercase font-technical">
-              Input Resi & Tandai Dikirim
-            </h3>
-
-            <form onSubmit={handleSaveResiAndShip} className="space-y-4 text-xs font-ui">
-              <div className="p-3 bg-[#f5f5f5] dark:bg-[#1c1d1f] border border-[#eaeaea] dark:border-slate-800 rounded-[6px] space-y-1 font-technical">
-                <p className="font-bold text-[#111111] dark:text-white">Order ID: #{editingResiOrder.id.slice(0, 8).toUpperCase()}</p>
-                <p className="text-slate-700 dark:text-slate-300">Pelanggan: {editingResiOrder.customer?.name}</p>
-                <p className="text-slate-500 dark:text-slate-400 text-[10px]">Ekspedisi: {editingResiOrder.shippingCourier || "JNE"}</p>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-[10px] font-bold text-[#787774] dark:text-slate-400 uppercase tracking-widest font-technical">Nomor Resi Pengiriman *</label>
-                <input
-                  type="text"
-                  value={trackingNoInput}
-                  onChange={(e) => setTrackingNoInput(e.target.value)}
-                  placeholder="Contoh: JNE1234567890"
-                  required
-                  autoFocus
-                  className="w-full bg-white dark:bg-[#1c1d1f] text-[#111111] dark:text-white p-2.5 rounded-[6px] border border-[#eaeaea] dark:border-slate-800 font-technical text-sm font-semibold focus:border-[#111111] dark:focus:border-slate-500 focus:outline-none"
-                />
-              </div>
-
-              <div className="flex gap-3 pt-3 border-t border-[#eaeaea] dark:border-slate-800/80 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setEditingResiOrder(null)}
-                  className="w-1/2 py-2.5 bg-white hover:bg-[#f5f5f5] dark:bg-[#141517] dark:hover:bg-slate-800 text-[#111111] dark:text-[#f3f3f3] font-bold rounded-[6px] transition-colors border border-[#eaeaea] dark:border-slate-800 cursor-pointer font-technical uppercase"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingResi}
-                  className="w-1/2 py-2.5 bg-[#111111] hover:bg-[#333333] dark:bg-[#f3f3f3] dark:hover:bg-slate-200 text-white dark:text-[#111111] font-bold rounded-[6px] transition-all disabled:opacity-50 cursor-pointer font-technical uppercase border border-[#111111] dark:border-[#f3f3f3]"
-                >
-                  {savingResi ? "Menyimpan..." : "Tandai Dikirim"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <ConfirmModal
+        isOpen={Boolean(orderToShip)}
+        onClose={() => setOrderToShip(null)}
+        onConfirm={confirmShipment}
+        title="Tandai Dikirim"
+        message={`Tandai pesanan #${orderToShip?.id.slice(0, 8) || ""} sebagai dikirim?`}
+        isLoading={shipping}
+        isDestructive={false}
+        confirmText="Tandai Dikirim"
+      />
     </div>
   );
 }
