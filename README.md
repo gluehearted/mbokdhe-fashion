@@ -153,6 +153,12 @@ Respons sukses menyediakan `Server-Timing` (`auth`, `db`) dan correlation ID. Lo
 
 Vercel Functions dijalankan di `syd1` agar dekat dengan Supabase di Sydney. `POST /api/orders` memeriksa origin dan sesi di handler serta kewenangan staff di RPC; `proxy.ts` melewati panggilan Auth yang duplikat untuk metode/rute itu saja. GET dan rute lain tetap memakai pemeriksaan sebelumnya.
 
+## Rollout order sederhana
+
+Pasang `supabase/migrations/20261211230000_crm_simple_orders.sql` pada database Mbokdhe Fashion yang sudah memakai migrasi CRM sebelumnya. Gunakan mode `apply` di `tooling/database.mjs`. Migrasi menambah subtotal nullable dan RPC baru. Order historis memakai subtotal kosong dan tetap terbaca melalui API lama. Verifikasi akses staf dan kedua jenis order sebelum merilis tampilan baru.
+
+Form baru menyimpan snapshot ekspedisi dan ongkir dari profil pelanggan. **Tandai Dikirim** mempertahankan resi historis dan memperbarui produk terkait dalam satu transaksi. Pembatalan dari form baru mempertahankan catatan DP yang sudah tersimpan.
+
 ## Maintenance Storage
 
 Untuk cron, set `SUPABASE_SERVICE_ROLE_KEY` dan `CRON_SECRET` pada environment server/hosting melalui pengelolaan secret. Jangan masukkan keduanya ke frontend atau commit. Endpoint `/api/cron/cleanup-storage` hanya menerima `Authorization: Bearer <CRON_SECRET>`; user-agent bukan bukti otorisasi. `vercel.json` menjadwalkan maintenance setiap hari, 00:00 UTC.

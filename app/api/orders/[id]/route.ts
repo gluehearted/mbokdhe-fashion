@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/utils/supabase/server";
 import { cookies } from "next/headers";
+import { readBody } from "@/lib/crm/body";
+import { CrmError, object, parseOrderSummary } from "@/lib/crm/contracts";
+import { failure, requireStaff, rpcFailure } from "@/lib/crm/request";
 
 interface OrderProduct {
   id: string;
@@ -22,7 +25,15 @@ export async function PATCH(
 ) {
   try {
     const { id } = await context.params;
-    const body = await request.json();
+    let body;
+    try { body = object(JSON.parse((await readBody(request, 128 * 1024)).toString("utf8"))); }
+    catch (error) { throw error instanceof CrmError ? error : new CrmError("Format pesanan tidak valid."); }
+    if (body.mode === "summary") {
+      const { supabase } = await requireStaff(request, true, true);
+      const { data, error } = await supabase.rpc("crm_update_order_summary", { p_id: id, p_payload: parseOrderSummary(body, true) });
+      if (error) throw rpcFailure(error);
+      return NextResponse.json({ success: true, data }, { headers: { "Cache-Control": "no-store" } });
+    }
     let { status } = body;
     const {
       customerId,
@@ -59,6 +70,10 @@ export async function PATCH(
 
     if (!existingOrder) {
       return NextResponse.json({ success: false, error: "Pesanan tidak ditemukan." }, { status: 404 });
+    }
+
+    if (existingOrder.merchandiseSubtotal != null) {
+      throw new CrmError("Gunakan formulir pesanan terbaru.", 409);
     }
 
     // 1. Sinkronisasi Item Produk (jika ada perubahan dari form edit)
@@ -136,7 +151,7 @@ export async function PATCH(
       .from("orders")
       .update({
         ...(customerId !== undefined && { customerId }),
-        ...(status && { status }),
+        ...(typeof status === "string" && status ? { status } : {}),
         ...(trackingNo !== undefined && { trackingNo }),
         ...(finalCourier !== undefined && { shippingCourier: finalCourier }),
         ...(shippingService !== undefined && { shippingService }),
@@ -176,6 +191,7 @@ export async function PATCH(
       },
     });
   } catch (error) {
+    if (error instanceof CrmError) return failure(error);
     const err = error as Error;
     console.error("Orders PATCH Error:", err.message || err);
     return NextResponse.json({ success: false, error: err.message || "Internal Server Error" }, { status: 500 });
@@ -206,7 +222,7 @@ export async function GET(
     }));
 
     let calculatedTotalPrice = order.totalPrice || 0;
-    if (products.length > 0) {
+    if (order.merchandiseSubtotal == null && products.length > 0) {
       const itemNetTotal = products.reduce(
         (sum: number, p: OrderProduct) => sum + Math.max(0, (p.price || 0) - (p.discount || 0)), 0
       );

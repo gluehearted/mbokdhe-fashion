@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/utils/supabase/server";
 import { cookies } from "next/headers";
 import { readBody } from "@/lib/crm/body";
-import { parseOrder, CrmError } from "@/lib/crm/contracts";
+import { parseOrder, parseOrderSummary, object, CrmError } from "@/lib/crm/contracts";
 import { failure, requireStaff, requestKey, rpcFailure } from "@/lib/crm/request";
 
 interface ListedProduct { price?: number; discount?: number; shop?: unknown; [key: string]: unknown }
@@ -128,7 +128,9 @@ export async function GET(request: Request) {
 
     // 1. Filter Status
     const filterStatus = normalizeStatus(statusParam);
-    if (filterStatus) {
+    if (filterStatus === "Siap Kirim") {
+      query = query.in("status", ["Siap Kirim", "Siap_Kirim", "Siap Packing", "Siap_Packing"]);
+    } else if (filterStatus) {
       query = query.eq("status", filterStatus);
     }
 
@@ -238,7 +240,7 @@ export async function GET(request: Request) {
       }));
 
       let calculatedTotalPrice = o.totalPrice || 0;
-      if (products.length > 0) {
+      if (o.merchandiseSubtotal == null && products.length > 0) {
         const itemNetTotal = products.reduce(
           (sum: number, p: ListedProduct) =>
             sum + Math.max(0, (p.price || 0) - (p.discount || 0)),
@@ -283,12 +285,13 @@ export async function POST(request: Request) {
     let body: unknown;
     try { body = JSON.parse((await readBody(request, 128 * 1024)).toString("utf8")); }
     catch (error) { if (error instanceof CrmError) throw error; throw new CrmError("Format pesanan tidak valid."); }
-    const payload = parseOrder(body);
-    const { data, error } = await supabase.rpc("crm_create_order", { p_key: key, p_payload: payload });
+    const simple = object(body).mode === "simple";
+    const payload = simple ? parseOrderSummary(body) : parseOrder(body);
+    const { data, error } = await supabase.rpc(simple ? "crm_create_simple_order" : "crm_create_order", { p_key: key, p_payload: payload });
     if (error) throw rpcFailure(error);
     const completedAt = performance.now();
     // Operational timings only; no customer/order IDs, payload, or tokens.
-    console.info(JSON.stringify({ event: "crm.order.create", requestId, items: payload.products.length, authMs: Math.round(authenticatedAt - started), dbMs: Math.round(completedAt - authenticatedAt), totalMs: Math.round(completedAt - started) }));
+    console.info(JSON.stringify({ event: "crm.order.create", requestId, items: "products" in payload ? payload.products.length : 0, authMs: Math.round(authenticatedAt - started), dbMs: Math.round(completedAt - authenticatedAt), totalMs: Math.round(completedAt - started) }));
     return NextResponse.json({ success: true, data }, { status: 201, headers: {
       "Cache-Control": "no-store", "X-Request-Id": requestId,
       "Server-Timing": `auth;dur=${(authenticatedAt - started).toFixed(1)},db;dur=${(completedAt - authenticatedAt).toFixed(1)}`,
